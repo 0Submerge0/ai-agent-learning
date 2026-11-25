@@ -58,7 +58,10 @@ API_URL = os.environ.get(
 MODEL = os.environ.get("ARK_MODEL", "deepseek-v4-1-flash-260910").strip()
 
 # 比 V0 的 512 大：V3 之后模型要输出工具调用 + 计划文本，512 容易截断。
-MAX_TOKENS = _int_env("ARK_MAX_TOKENS", 1024)
+# 4096 是实测下来的下限：思考块 + 一批工具调用 + 说明文字，
+# 1024 在「计划有 6 个任务」这种场景会被截断（stop_reason=max_tokens），
+# 表现为「说到一半就停了」。要更长就设 ARK_MAX_TOKENS。
+MAX_TOKENS = _int_env("ARK_MAX_TOKENS", 4096)
 
 
 class ModelError(Exception):

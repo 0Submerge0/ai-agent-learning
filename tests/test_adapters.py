@@ -82,6 +82,15 @@ class TestWebLog(unittest.TestCase):
         types = [e["type"] for e in bus.since(0)]
         self.assertEqual(types, ["tool_call", "tool_result"])
 
+    def test_output_truncated_is_visible(self):
+        bus = EventBus()
+        log = WebLog(bus)
+        log.log("output_truncated", phase="executing", limit=4096)
+        ev = bus.since(0)[0]
+        self.assertEqual(ev["type"], "message")
+        self.assertIn("4096", ev["text"])
+        self.assertIn("ARK_MAX_TOKENS", ev["text"])
+
     def test_plan_refresh_uses_getter(self):
         bus = EventBus()
         log = WebLog(bus, plan_getter=lambda: {"tasks": [{"id": 1, "title": "x", "status": "pending"}]})

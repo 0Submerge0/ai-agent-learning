@@ -52,7 +52,7 @@ import sys
 import time
 
 from agent.budget import Budget
-from agent.client import MODEL, ModelError, call_model, extract_text
+from agent.client import MAX_TOKENS, MODEL, ModelError, call_model, extract_text
 from agent.logger import SessionLogger
 from agent.plan import Plan
 from agent.session_store import SessionStore
@@ -442,6 +442,11 @@ def execution_phase(
         # ═══ 出口 4：模型只想说话 → 判断计划收没收口 ═════════
         print("助手> " + (text if text else f"（没有文本，stop={stop}）"))
         print("\n" + plan.render())
+
+        if stop == "max_tokens":
+            # 被输出上限截断了。不说出来的话，页面看起来就像「它自己想停了」，
+            # 用户会以为任务失败但不知道原因。
+            log("output_truncated", phase="executing", limit=MAX_TOKENS)
 
         if plan.is_complete:
             print("（计划已全部完成）")

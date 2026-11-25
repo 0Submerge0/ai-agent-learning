@@ -138,3 +138,14 @@ class WebLog:
 
         elif event in ("soft_landing", "max_iterations"):
             self._bus.emit("message", role="assistant", text="（已到本轮上限，先停在这里）")
+
+        elif event == "output_truncated":
+            # 输出被 max_tokens 截断。这条必须让用户看见，否则他只会看到
+            # 「任务没做完就停了」，不知道为什么。
+            self._bus.emit(
+                "message",
+                role="assistant",
+                text=f"（模型输出被截断：单次上限 {f.get('limit')} tokens。"
+                     f"这一轮先停在这里，可以点「继续」；"
+                     f"想一次说更多就调大 ARK_MAX_TOKENS 再启动。）",
+            )

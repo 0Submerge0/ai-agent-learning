@@ -183,5 +183,45 @@ class TestErrorPhase(unittest.TestCase):
         self.assertTrue(any(e["type"] == "error" for e in c.events(0)))
 
 
+class TestSoftStop(unittest.TestCase):
+    def test_stop_in_executing_offers_resume(self):
+        """转满轮次/被截断时停在 executing：必须给用户一个「继续」，否则界面死在那。"""
+        tmp = _tmpdir()
+        orig = (ctrl_mod.planning_phase, ctrl_mod.approve_plan, ctrl_mod.execution_phase)
+        plan = Plan(goal="整理照片")
+        plan.set_tasks(["列目录", "移动文件"])
+        ctrl_mod.planning_phase = lambda goal, budget, log: (plan, [])
+        ctrl_mod.approve_plan = lambda p, ask=None: True
+        ctrl_mod.execution_phase = lambda *a, **k: "executing"
+        try:
+            c = Controller(sessions_dir=tmp / "sessions", logs_dir=tmp / "logs")
+            self.assertTrue(c.send("整理照片"))
+            _wait_idle(c)
+        finally:
+            ctrl_mod.planning_phase, ctrl_mod.approve_plan, ctrl_mod.execution_phase = orig
+
+        st = c.state()
+        self.assertEqual(st["phase"], "executing")
+        self.assertFalse(st["running"])
+        self.assertTrue(st["can_resume"], "停在 executing 时必须能继续")
+
+    def test_done_does_not_offer_resume(self):
+        tmp = _tmpdir()
+        orig = (ctrl_mod.planning_phase, ctrl_mod.approve_plan, ctrl_mod.execution_phase)
+        plan = Plan(goal="x")
+        plan.set_tasks(["a"])
+        ctrl_mod.planning_phase = lambda goal, budget, log: (plan, [])
+        ctrl_mod.approve_plan = lambda p, ask=None: True
+        ctrl_mod.execution_phase = lambda *a, **k: "done"
+        try:
+            c = Controller(sessions_dir=tmp / "sessions", logs_dir=tmp / "logs")
+            self.assertTrue(c.send("x"))
+            _wait_idle(c)
+        finally:
+            ctrl_mod.planning_phase, ctrl_mod.approve_plan, ctrl_mod.execution_phase = orig
+
+        self.assertFalse(c.state()["can_resume"])
+
+
 if __name__ == "__main__":
     unittest.main()

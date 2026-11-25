@@ -223,6 +223,12 @@ class Controller:
             max_iterations=iterations_for(plan),
             soft_landing=True,
         )
+        # 执行阶段停回 "executing" 只有两种原因：转满轮次 / 预算或输出被截断。
+        # 两种都不是「做完了」，所以必须让页面出现「继续」按钮——
+        # 否则界面会停在「执行中」，但后台其实已经停了，用户没有出路。
+        if phase == "executing":
+            with self._lock:
+                self._can_resume = True
         self._set_phase(phase)
         self._save(phase)
 
