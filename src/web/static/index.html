@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地 Agent</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="conn" id="conn-dot" title="已连接"></span>
+      本地 Agent
+    </div>
+    <span class="badge" id="phase-badge" data-phase="idle">空闲</span>
+    <span class="budget" id="budget">预算 —</span>
+    <div class="spacer"></div>
+    <button class="btn ghost hidden" id="btn-resume">继续上次</button>
+    <button class="btn ghost" id="btn-reset">新建</button>
+  </header>
+
+  <main>
+    <section class="chat">
+      <div class="banner hidden" id="banner"></div>
+      <div class="stream" id="stream">
+        <div class="empty" id="empty">
+          <p>说一个要在这台机器上完成的文件任务。</p>
+          <p class="muted">比如：「把 D:\照片 里这个月的截图挑出来，按月份建文件夹放进去」</p>
+          <p class="muted tiny">能改 D:\ 与 E:\；C:\ 会被拒绝；每次写操作都会先问你。</p>
+        </div>
+      </div>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <textarea id="input" rows="1" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button class="btn primary" type="submit" id="btn-send">发送</button>
+      </form>
+      <div class="hint" id="hint">可写范围：D:\ 与 E:\</div>
+    </section>
+
+    <aside class="side">
+      <div class="panel plan-panel">
+        <div class="panel-head">
+          <span>计划</span>
+          <span class="muted" id="plan-progress"></span>
+        </div>
+        <div class="bar"><div class="bar-fill" id="plan-bar"></div></div>
+        <ol class="plan-list" id="plan-list">
+          <li class="muted">还没有计划</li>
+        </ol>
+      </div>
+
+      <div class="panel trace-panel">
+        <div class="panel-head"><span>执行流水</span></div>
+        <div class="trace" id="trace"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

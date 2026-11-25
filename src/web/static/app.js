@@ -1,0 +1,443 @@
+/* 前端全部逻辑：轮询事件、渲染三类东西（消息 / 确认卡 / 计划与流水）。
+   没有框架、没有构建，改完刷新页面即可。 */
+
+const POLL_MS = 700;
+
+const el = (id) => document.getElementById(id);
+const stream = el("stream");
+const trace = el("trace");
+const planList = el("plan-list");
+const input = el("input");
+const sendBtn = el("btn-send");
+const resumeBtn = el("btn-resume");
+const resetBtn = el("btn-reset");
+const badge = el("phase-badge");
+const budgetEl = el("budget");
+const banner = el("banner");
+const connDot = el("conn-dot");
+
+let lastSeq = 0;
+let state = { phase: "idle", running: false, can_resume: false, awaiting_confirm: false };
+let hasKey = true;
+let connected = true;
+let bannerNote = "";              // 服务端或网络给的一句话
+let pendingCards = new Map();     // id -> element
+
+const PHASE_TEXT = {
+  idle: "空闲",
+  planning: "规划中",
+  awaiting_approval: "待批准",
+  executing: "执行中",
+  done: "已完成",
+  rejected: "已拒绝",
+};
+
+// ── 小工具 ──────────────────────────────────────────────
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function nearBottom() {
+  return stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120;
+}
+
+function scrollIfNear(wasNear) {
+  if (wasNear) stream.scrollTop = stream.scrollHeight;
+}
+
+function showEmpty() {
+  const empty = el("empty");
+  if (empty) empty.classList.add("hidden");
+}
+
+function addNode(node) {
+  showEmpty();
+  const wasNear = nearBottom();
+  stream.appendChild(node);
+  scrollIfNear(wasNear);
+  return node;
+}
+
+function shortArgs(args) {
+  if (!args || !Object.keys(args).length) return "";
+  return Object.entries(args)
+    .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .join("  ");
+}
+
+// ── 三类渲染 ────────────────────────────────────────────
+
+function renderMessage(ev) {
+  const div = document.createElement("div");
+  div.className = "msg " + (ev.role === "user" ? "user" : "assistant");
+  if (ev.restored) {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = "上次的记录";
+    div.appendChild(tag);
+  }
+  div.appendChild(document.createTextNode(ev.text || ""));
+  addNode(div);
+}
+
+function renderError(msg) {
+  const div = document.createElement("div");
+  div.className = "msg error";
+  div.textContent = msg;
+  addNode(div);
+}
+
+function renderToolCall(ev) {
+  const d = document.createElement("details");
+  d.className = "tool";
+  d.innerHTML = `
+    <summary>
+      <span class="name">${esc(ev.name)}</span>
+      <span class="args">${esc(shortArgs(ev.args))}</span>
+    </summary>
+    <div class="body">${esc(JSON.stringify(ev.args || {}, null, 2))}</div>`;
+  addNode(d);
+  addTrace(`◦ ${ev.name}`, "");
+}
+
+function renderToolResult(ev) {
+  const cls = ev.ok ? "ok" : "fail";
+  const label = ev.ok ? "ok" : "失败";
+  // 结果优先挂到最近一条同名工具调用里；找不到就单独成行。
+  const calls = stream.querySelectorAll("details.tool");
+  let host = null;
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const name = calls[i].querySelector(".name")?.textContent;
+    if (name === ev.name && !calls[i].dataset.filled) {
+      host = calls[i];
+      break;
+    }
+  }
+  const text = ev.preview || "";
+  if (host) {
+    host.dataset.filled = "1";
+    const body = host.querySelector(".body");
+    body.innerHTML += `\n<span class="${cls}">← ${label}</span>\n${esc(text)}`;
+  } else {
+    const d = document.createElement("details");
+    d.className = "tool";
+    d.innerHTML = `<summary><span class="name">${esc(ev.name)}</span>
+      <span class="${cls}">${label}</span></summary>
+      <div class="body">${esc(text)}</div>`;
+    addNode(d);
+  }
+  addTrace(`${ev.name} ${label}`, cls);
+}
+
+function renderPending(ev) {
+  if (pendingCards.has(ev.id)) return;
+  const card = document.createElement("div");
+  card.className = "confirm";
+  const isPlan = ev.kind === "plan";
+  card.innerHTML = `
+    <h3>${esc(ev.title || (isPlan ? "批准这个计划？" : "要执行一个写操作"))}</h3>
+    <pre>${esc(ev.body || "")}</pre>
+    <div class="actions">
+      <button class="btn primary" data-d="yes">${isPlan ? "批准" : "允许"}</button>
+      <button class="btn danger" data-d="no">${isPlan ? "放弃" : "拒绝"}</button>
+    </div>`;
+  card.querySelectorAll("button").forEach((b) => {
+    b.addEventListener("click", () => answer(ev.id, b.dataset.d, card));
+  });
+  pendingCards.set(ev.id, card);
+  addNode(card);
+  syncComposer();
+}
+
+function answer(id, decision, card) {
+  card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  fetch("/api/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, decision }),
+  }).catch(() => {
+    card.querySelectorAll("button").forEach((b) => (b.disabled = false));
+  });
+}
+
+function renderPendingClear(ev) {
+  const card = pendingCards.get(ev.id);
+  if (!card) return;
+  pendingCards.delete(ev.id);
+  card.classList.add("resolved");
+  const word = ev.decision === "yes" ? "已批准" : ev.decision === "timeout" ? "已超时（按拒绝处理）" : "已拒绝";
+  const h = card.querySelector("h3");
+  if (h) h.textContent = word;
+  addTrace(word, ev.decision === "yes" ? "ok" : "fail");
+  syncComposer();
+}
+
+function iconFor(status) {
+  return { done: "✓", in_progress: "●", failed: "✗", skipped: "–" }[status] || "○";
+}
+
+function renderPlan(ev) {
+  const tasks = ev.tasks || [];
+  planList.innerHTML = "";
+  el("plan-progress").textContent = ev.progress || (tasks.length ? `${tasks.length} 项` : "");
+
+  if (!tasks.length) {
+    planList.innerHTML = '<li class="muted">还没有计划</li>';
+    el("plan-bar").style.width = "0%";
+    return;
+  }
+
+  const done = tasks.filter((t) => t.status === "done").length;
+  el("plan-bar").style.width = `${Math.round((done / tasks.length) * 100)}%`;
+
+  for (const t of tasks) {
+    const li = document.createElement("li");
+    li.className = t.status || "pending";
+    li.innerHTML = `
+      <span class="icon">${iconFor(t.status)}</span>
+      <span class="title">${esc(t.title)}</span>
+      <span class="acts"></span>`;
+    const acts = li.querySelector(".acts");
+    if (t.status === "pending" || t.status === "in_progress") {
+      acts.appendChild(planButton("跳过", "skip", t.id));
+    } else if (t.status === "failed" || t.status === "skipped") {
+      acts.appendChild(planButton("重试", "retry", t.id));
+    }
+    planList.appendChild(li);
+  }
+}
+
+function planButton(label, action, id) {
+  const b = document.createElement("button");
+  b.className = "btn small ghost";
+  b.textContent = label;
+  b.addEventListener("click", () => {
+    b.disabled = true;
+    fetch("/api/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, task_id: id }),
+    }).catch(() => (b.disabled = false));
+  });
+  return b;
+}
+
+function addTrace(text, cls) {
+  const d = document.createElement("div");
+  d.className = cls || "";
+  d.textContent = text;
+  trace.appendChild(d);
+  trace.scrollTop = trace.scrollHeight;
+}
+
+// ── 顶部与状态 ──────────────────────────────────────────
+
+function syncComposer() {
+  const busy = state.running || state.awaiting_confirm || pendingCards.size > 0;
+  input.disabled = busy;
+  sendBtn.disabled = busy;
+  if (busy) input.placeholder = state.awaiting_confirm || pendingCards.size ? "先处理上面的确认…" : "正在执行…";
+  else input.placeholder = "说点什么…（Enter 发送，Shift+Enter 换行）";
+}
+
+function renderBanner() {
+  const lines = [];
+  if (!connected) lines.push("已断开，重连中…");
+  if (!hasKey) lines.push("没有读到 ARK_API_KEY 环境变量：可以看历史，但不能对话。");
+  if (state.can_resume && state.phase === "executing") {
+    lines.push("上次在执行中被中断。确认没问题再点「继续」。");
+  }
+  if (bannerNote) lines.push(bannerNote);
+
+  if (!lines.length) {
+    banner.classList.add("hidden");
+    banner.innerHTML = "";
+    return;
+  }
+  banner.classList.remove("hidden");
+  banner.classList.toggle("error", !connected || !hasKey);
+  banner.innerHTML = `<span>${esc(lines[lines.length - 1])}</span><span class="spacer"></span>`;
+  if (state.can_resume && !state.running) {
+    const b = document.createElement("button");
+    b.className = "btn small";
+    b.textContent = "继续";
+    b.addEventListener("click", () => {
+      b.disabled = true;
+      fetch("/api/resume", { method: "POST" }).catch(() => (b.disabled = false));
+    });
+    banner.appendChild(b);
+  } else if (bannerNote && !connected) {
+    const b = document.createElement("button");
+    b.className = "btn small ghost";
+    b.textContent = "知道了";
+    b.addEventListener("click", () => { bannerNote = ""; renderBanner(); });
+    banner.appendChild(b);
+  }
+}
+
+function applyState(s) {
+  state = s;
+  badge.dataset.phase = s.phase;
+  badge.textContent = PHASE_TEXT[s.phase] || s.phase;
+  const b = s.budget || {};
+  budgetEl.textContent = b.max ? `预算 ${(b.used / 1000).toFixed(1)}k / ${(b.max / 1000).toFixed(0)}k` : "预算 —";
+  resumeBtn.classList.toggle("hidden", !(s.can_resume && !s.running));
+  if (s.can_resume && s.phase === "executing") {
+    resumeBtn.textContent = "继续上次";
+  } else if (s.can_resume) {
+    resumeBtn.textContent = "重新批准计划";
+  }
+  syncComposer();
+  renderBanner();
+}
+
+// ── 事件分发 ────────────────────────────────────────────
+
+function handle(ev) {
+  switch (ev.type) {
+    case "message":
+      renderMessage(ev);
+      break;
+    case "tool_call":
+      renderToolCall(ev);
+      break;
+    case "tool_result":
+      renderToolResult(ev);
+      break;
+    case "pending":
+      renderPending(ev);
+      break;
+    case "pending_clear":
+      renderPendingClear(ev);
+      break;
+    case "plan":
+      renderPlan(ev);
+      break;
+    case "budget":
+      if (ev.max) budgetEl.textContent = `预算 ${(ev.used / 1000).toFixed(1)}k / ${(ev.max / 1000).toFixed(0)}k`;
+      break;
+    case "phase":
+      badge.dataset.phase = ev.phase;
+      badge.textContent = PHASE_TEXT[ev.phase] || ev.phase;
+      break;
+    case "error":
+      renderError(ev.message || "出错了");
+      addTrace("错误：" + (ev.message || ""), "fail");
+      bannerNote = ev.message || "";
+      break;
+    case "turn_end":
+      break;
+    default:
+      break;
+  }
+}
+
+// ── 轮询 ────────────────────────────────────────────────
+
+async function tick() {
+  try {
+    const [evRes, stRes] = await Promise.all([
+      fetch(`/api/events?after=${lastSeq}`),
+      fetch("/api/state"),
+    ]);
+    if (!evRes.ok || !stRes.ok) throw new Error("bad status");
+    const data = await evRes.json();
+    for (const ev of data.events || []) {
+      if (ev.seq > lastSeq) lastSeq = ev.seq;
+      handle(ev);
+    }
+    applyState(await stRes.json());
+    if (!connected) {
+      connected = true;
+      connDot.classList.remove("down");
+      renderBanner();
+    }
+  } catch (_) {
+    connected = false;
+    connDot.classList.add("down");
+    renderBanner();
+  } finally {
+    setTimeout(tick, POLL_MS);
+  }
+}
+
+// ── 输入 ────────────────────────────────────────────────
+
+async function submit() {
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  autoGrow();
+  try {
+    const res = await fetch("/api/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      bannerNote = data.error || "发送失败";
+      renderBanner();
+      input.value = text;
+      syncComposer();
+    }
+  } catch (_) {
+    bannerNote = "发送失败：连接不上服务";
+    renderBanner();
+    input.value = text;
+  }
+}
+
+function autoGrow() {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 160) + "px";
+}
+
+el("composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  submit();
+});
+
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    submit();
+  }
+});
+input.addEventListener("input", autoGrow);
+
+resumeBtn.addEventListener("click", () => {
+  resumeBtn.disabled = true;
+  fetch("/api/resume", { method: "POST" })
+    .catch(() => {})
+    .finally(() => { resumeBtn.disabled = false; });
+});
+
+resetBtn.addEventListener("click", () => {
+  if (!confirm("新建一轮？当前对话和计划会从界面上清空（存档仍在磁盘上）。")) return;
+  fetch("/api/reset", { method: "POST" }).then((res) => {
+    if (!res.ok) throw new Error("busy");
+    location.reload();
+  }).catch(() => {
+    bannerNote = "正在执行，等它结束再新建。";
+    renderBanner();
+  });
+});
+
+// ── 启动 ────────────────────────────────────────────────
+
+(async function start() {
+  try {
+    const cfg = await (await fetch("/api/config")).json();
+    hasKey = !!cfg.has_key;
+  } catch (_) {
+    hasKey = false;
+  }
+  syncComposer();
+  tick();
+})();
