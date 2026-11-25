@@ -161,10 +161,12 @@ def describe_write(name: str, args: dict) -> str:
     因为 V4 要扩展它（write_file 需要显示内容预览），
     抽成独立函数后 V4 可以只覆写自己关心的分支。
     """
+    # 不再加 "workspace/" 前缀：现在有两个根（D: 与 E:），
+    # 路径本身已经带盘符，再加前缀会变成 "workspace/D:/..." 这种误导。
     if name == "mkdir":
-        return f"创建目录 workspace/{args.get('path')}"
+        return f"创建目录：{args.get('path')}"
     if name == "move_file":
-        return f"移动 workspace/{args.get('src')} → workspace/{args.get('dst')}"
+        return f"移动：{args.get('src')} → {args.get('dst')}"
     return name  # 兜底：没写描述就用工具名
 
 
@@ -186,11 +188,17 @@ def run_tool(name: str, args: dict, ask=None) -> str:
     try:
         # ── 确认闸门：只有写操作才走这一段 ──────────────────
         if name in WRITE_TOOLS:
-            # 先把「要做什么」打印出来，用户才知道自己在批什么。
-            print(f"[计划] {describe_write(name, args)}")
+            # 先把「要做什么」算出来，再拼进 ask 的提示里。
+            #
+            # 为什么不只是 print？因为 Web 版没有终端：
+            # 页面要显示「你正在批准什么」，就必须让 ask() 收到这段文字，
+            # 而不是让它只出现在 stdout 里。
+            # WebAsk 的签名和 input 兼容，所以这里对两边都成立。
+            preview = describe_write(name, args)
+            print(f"[计划] {preview}")
             ask = ask or input  # 没传就用真的 input()
             try:
-                answer = ask("执行? (y/N) ")
+                answer = ask(preview + "\n执行? (y/N) ")
             except EOFError:
                 # 管道输入结束（比如 echo 喂完脚本了）当成拒绝，而不是崩掉
                 answer = ""
