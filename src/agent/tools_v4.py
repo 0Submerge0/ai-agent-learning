@@ -28,10 +28,12 @@ tools.py 是 V3 的 4 个工具。这个文件做「加法」，不复制粘贴�
 ════════════════════════════════════════════════════════════
 """
 
+import shutil
+from datetime import datetime
 from pathlib import Path
 
 # 从 V3 的模块里取：路径校验、显示转换、以及 4 个现成工具
-from .sandbox import WORKSPACE, rel, safe_path
+from .sandbox import ALLOWED_ROOTS, rel, safe_path
 from .tools import TOOLS as TOOLS_V3
 from .tools import WRITE_TOOLS as WRITE_TOOLS_V3
 from .tools import describe_write, list_dir, mkdir, move_file, read_file
@@ -42,23 +44,23 @@ from .tools import describe_write, list_dir, mkdir, move_file, read_file
 TOOLS_V4 = TOOLS_V3 + [
     {
         "name": "search_files",
-        "description": "在 workspace 内按文件名模式递归搜索，例如 *.jpg 或 发票*。只读。",
+        "description": "在指定目录内按文件名模式递归搜索，例如 *.jpg 或 发票*。只读。路径要带盘符（如 D:/照片）。",
         "input_schema": {
             "type": "object",
             "properties": {
                 "pattern": {"type": "string", "description": "文件名模式，如 *.jpg、*.txt、报销*"},
-                "path": {"type": "string", "description": "从哪个目录开始搜，默认 . 表示 workspace 根目录"},
+                "path": {"type": "string", "description": "从哪个目录开始搜，默认 . 表示 D: 根目录"},
             },
             "required": ["pattern"],  # path 可选，不传就从根目录搜
         },
     },
     {
         "name": "write_file",
-        "description": "在 workspace 内写入一个 UTF-8 文本文件，父目录会自动创建。目标已存在时必须把 overwrite 设为 true。这是写操作，需要用户确认。",
+        "description": "写入一个 UTF-8 文本文件，父目录会自动创建。目标已存在时必须把 overwrite 设为 true（会先备份成 .bak）。这是写操作，需要用户确认。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "相对 workspace 的文件路径"},
+                "path": {"type": "string", "description": "文件路径，带盘符，如 D:/照片/report.md"},
                 "content": {"type": "string", "description": "要写入的完整文本内容"},
                 "overwrite": {"type": "boolean", "description": "目标已存在时是否允许覆盖，默认 false"},
             },
@@ -112,13 +114,12 @@ def search_files(pattern: str, path: str = ".") -> str:
     if not base.is_dir():
         raise ValueError(f"不是目录：{path}")
 
-    root = WORKSPACE.resolve()
+    # 符号链接可能指向允许范围之外，逐个再验一次。
+    # 这一层不能省：rglob 会跟进符号链接，而 safe_path 只校验了起点。
     hits = []
     for entry in base.rglob(pattern):
         target = entry.resolve()
-        # 符号链接可能指向 workspace 外面，逐个再验一次。
-        # 这一层不能省：rglob 会跟进符号链接，而 safe_path 只校验了起点。
-        if not target.is_relative_to(root):
+        if not any(target.is_relative_to(r.resolve()) for r in ALLOWED_ROOTS):
             continue
         hits.append(entry)
         # 边搜边数：命中 50 个就停，避免在大目录上遍历几十万文件。
@@ -135,6 +136,24 @@ def search_files(pattern: str, path: str = ".") -> str:
     return "\n".join(lines) if lines else f"没有匹配 {pattern} 的文件"
 
 
+def _backup(p: Path) -> Path:
+    """覆盖前给原文件留一份副本。
+
+    为什么必须有？
+    D:/ 和 E:/ 上没有 git，也没有回收站式的撤销。
+    模型把内容写错的时候，原文件就是唯一还能救回来的东西。
+    代价只是一次复制，而且只有「目标已存在」时才发生。
+    """
+    bak = Path(str(p) + ".bak")
+    if bak.exists():
+        # 已经有备份了：不能覆盖它，否则第二次出错就没得救了。
+        # 加时间戳另存一份。
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        bak = Path(f"{p}.bak.{stamp}")
+    shutil.copy2(p, bak)
+    return bak
+
+
 def write_file(path: str, content: str, overwrite: bool = False) -> str:
     """写文本文件。写操作，会走确认闸门。
 
@@ -142,6 +161,7 @@ def write_file(path: str, content: str, overwrite: bool = False) -> str:
     所以里面写了「多少字符」——让模型能核对是不是写对了。
     """
     p = safe_path(path)
+    backup_note = ""
     if p.exists():
         if p.is_dir():
             # 目录不能当文件写，这是模型常犯的错，错误信息要具体
@@ -150,10 +170,13 @@ def write_file(path: str, content: str, overwrite: bool = False) -> str:
             # 默认拒绝覆盖。要覆盖必须显式传 overwrite=true，
             # 这个「显式」会出现在给用户看的计划文本里，让用户看见风险。
             raise ValueError(f"目标已存在，拒绝覆盖（需要 overwrite=true）：{path}")
+        # 所有检查都通过了，即将真的覆盖——先备份
+        bak = _backup(p)
+        backup_note = f"，原文件已备份为 {rel(bak)}"
     # 目标可能在 images/ 这种还不存在的目录里，先把父目录建出来
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
-    return f"已写入 {rel(p)}（{len(content)} 字符）"
+    return f"已写入 {rel(p)}（{len(content)} 字符{backup_note}）"
 
 
 def describe_write_v4(name: str, args: dict) -> str:
@@ -180,7 +203,7 @@ def describe_write_v4(name: str, args: dict) -> str:
         # 路径本身非法就不用管了，后面 fn(**args) 会报错
         exists = False
     extra = "，覆盖已存在文件" if exists else ""
-    return f"写入 workspace/{args.get('path')}（{len(content)} 字符{extra}）\n         预览：{preview}"
+    return f"写入 {args.get('path')}（{len(content)} 字符{extra}）\n         预览：{preview}"
 
 
 def run_tool(name: str, args: dict, ask=None, log=None) -> str:
@@ -223,7 +246,8 @@ def run_tool(name: str, args: dict, ask=None, log=None) -> str:
 
             ask = ask or input
             try:
-                answer = ask("执行? (y/N) ")
+                # 把「要做什么」拼进提示里：终端能看见，Web 版也能拿走显示。
+                answer = ask(plan + "\n执行? (y/N) ")
             except EOFError:
                 answer = ""
             approved = answer.strip().lower() == "y"

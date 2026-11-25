@@ -30,11 +30,11 @@ from .sandbox import rel, safe_path
 TOOLS = [
     {
         "name": "list_dir",
-        "description": "列出 workspace 内某个目录的文件和子目录，返回名称与大小。默认 . 表示 workspace 根目录。",
+        "description": "列出某个目录下的文件和子目录，返回名称与大小。默认 . 表示 D: 根目录。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "相对 workspace 的目录路径，例如 . 或 images"},
+                "path": {"type": "string", "description": "目录路径，带盘符如 D:/照片；或相对 D: 的路径，如 . 或 照片"},
             },
             # 空数组表示没有必填参数：模型不传 path，函数用默认值 "."
             "required": [],
@@ -42,34 +42,34 @@ TOOLS = [
     },
     {
         "name": "read_file",
-        "description": "读取 workspace 内一个文本文件的内容，最多返回 4000 个字符，超出会截断。",
+        "description": "读取一个文本文件的内容，最多返回 4000 个字符，超出会截断。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "相对 workspace 的文件路径"},
+                "path": {"type": "string", "description": "文件路径，带盘符如 D:/照片/a.txt；或相对 D: 的路径"},
             },
             "required": ["path"],
         },
     },
     {
         "name": "mkdir",
-        "description": "在 workspace 内创建一个目录（父目录会一并创建）。这是写操作，需要用户确认。",
+        "description": "创建一个目录（父目录会一并创建）。这是写操作，需要用户确认。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "相对 workspace 的目录路径"},
+                "path": {"type": "string", "description": "目录路径，带盘符如 D:/照片/2026-03；或相对 D: 的路径"},
             },
             "required": ["path"],
         },
     },
     {
         "name": "move_file",
-        "description": "在 workspace 内移动或重命名文件/目录。目标已存在时拒绝覆盖。这是写操作，需要用户确认。",
+        "description": "移动或重命名文件/目录。目标已存在时拒绝覆盖。这是写操作，需要用户确认。",
         "input_schema": {
             "type": "object",
             "properties": {
-                "src": {"type": "string", "description": "源路径（相对 workspace）"},
-                "dst": {"type": "string", "description": "目标路径（相对 workspace）"},
+                "src": {"type": "string", "description": "源路径，带盘符或相对 D:"},
+                "dst": {"type": "string", "description": "目标路径，带盘符或相对 D:"},
             },
             "required": ["src", "dst"],
         },
