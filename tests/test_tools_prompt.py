@@ -4,8 +4,9 @@
 """
 
 import unittest
+from pathlib import Path
 
-from src.agent.tools import run_tool
+from agent.tools import run_tool
 
 
 class TestAskPrompt(unittest.TestCase):
@@ -21,8 +22,6 @@ class TestAskPrompt(unittest.TestCase):
         self.assertIn("y/N", seen["p"])
 
     def test_rejected_does_not_touch_disk(self):
-        from pathlib import Path
-
         target = Path("D:/__t_should_not_exist_really")
         run_tool("mkdir", {"path": str(target)}, ask=lambda p: "")
         self.assertFalse(target.exists())

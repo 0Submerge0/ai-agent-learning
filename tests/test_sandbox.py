@@ -6,7 +6,7 @@
 import unittest
 from pathlib import Path
 
-from src.agent.sandbox import safe_path, rel, DEFAULT_ROOT
+from agent.sandbox import safe_path, rel, DEFAULT_ROOT
 
 
 class TestSafePath(unittest.TestCase):

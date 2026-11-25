@@ -238,6 +238,7 @@ def planning_phase(goal: str, budget: Budget, log) -> tuple[Plan | None, list]:
             elapsed_ms=round((time.time() - started) * 1000),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
+            text=(extract_text(data) or "")[:2000],
         )
         # 原样回填 assistant 的回复（含 thinking 和 tool_use 块）
         messages.append({"role": "assistant", "content": data["content"]})
@@ -251,7 +252,7 @@ def planning_phase(goal: str, budget: Budget, log) -> tuple[Plan | None, list]:
         # 模型常常边勘察边评论，打印出来便于观察（也是教学价值）
         if text.strip():
             print("规划器> " + text)
-            log("plan_text", phase="planning", chars=len(text))
+            log("plan_text", phase="planning", chars=len(text), text=text[:2000])
 
         # ── 它没调工具，只是在说话 → 催它交计划 ─────────────
         if stop != "tool_use":
@@ -296,19 +297,22 @@ def planning_phase(goal: str, budget: Budget, log) -> tuple[Plan | None, list]:
 # ══════════════════════════════════════════════════════════════
 
 def approve_plan(plan: Plan, ask=None) -> bool:
-    """打印完整计划，问一句 y/N。这是第一道闸门。
+    """把完整计划交给用户，问一句 y/N。这是第一道闸门。
 
-    为什么要把整个计划打印出来？
+    为什么要把整个计划放进提示里？
     因为用户批的应该是「这 7 件事」，而不是「一个叫 plan 的东西」。
     看不见内容的批准等于没批准。
+
+    为什么是拼进 ask 的字符串、而不是只 print？
+    因为 Web 版没有终端：页面要靠 ask() 收到的这段文字来渲染确认卡片。
+    放进提示里，终端和网页就都能看见——一份代码两处生效。
 
     ask=None 是为了可测试：测试时传一个假函数自动回答。
     和 tools.py 里的写法一样。
     """
-    print("\n" + plan.render())
     ask = ask or input
     try:
-        answer = ask("批准这个计划? (y/N) ")
+        answer = ask(plan.render() + "\n批准这个计划? (y/N) ")
     except EOFError:
         answer = ""
     # 只有明确 y 才算批准
@@ -389,6 +393,7 @@ def execution_phase(
             elapsed_ms=round((time.time() - started) * 1000),
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
+            text=(extract_text(data) or "")[:2000],
         )
         messages.append({"role": "assistant", "content": data["content"]})
 
@@ -406,7 +411,7 @@ def execution_phase(
             # 模型常边调工具边说计划，别吞掉
             if text.strip():
                 print("助手> " + text)
-                log("plan_text", phase="executing", chars=len(text))
+                log("plan_text", phase="executing", chars=len(text), text=text[:2000])
 
             results = []
             updated = False  # 这一批里有没有真的改了任务状态
@@ -676,10 +681,12 @@ def run_repl() -> None:
                     logger.log("plan_rejected", tasks=len(plan.tasks))
                     print("（计划未批准，已放弃；磁盘没有发生任何变化）")
                     # 存一个 rejected 状态，plan 存 None——
-                    # 这样 /resume 不会又把这个被拒的计划捞出来
-                    save_session(store, goal, "rejected", None, [], budget, logger.log)
+                    # 这样 /resume 不会又把这个被拒的计划捞出来。
+                    #
+                    # 但 messages 要留下：计划被拒不代表这段对话没发生过，
+                    # 网页刷新后历史应该有内容，否则界面看起来像被清空了。
+                    save_session(store, goal, "rejected", None, messages, budget, logger.log)
                     plan = None
-                    messages = []
                     phase = "idle"
                     continue
 

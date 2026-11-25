@@ -1,4 +1,7 @@
-"""tools_v4：覆盖前备份 + 搜索按根。
+"""tools_v4：覆盖前备份。
+
+注：确认闸门在 run_tool 里，不在 write_file 里，
+所以这里直接调 write_file 验证落盘行为。
 
 跑法：uv run python -m unittest tests.test_tools_v4 -v
 """
@@ -7,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.agent.tools_v4 import write_file
+from agent.tools_v4 import write_file
 
 
 class TestBackup(unittest.TestCase):
