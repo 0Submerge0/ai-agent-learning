@@ -71,6 +71,24 @@ $env:ARK_API_KEY = "你的火山方舟 API Key"
 
 `.env.example` 只是说明文件，程序不会读取它；里面的 `ARK_API_KEY=你的key` 是占位符。
 
+### 换模型 / 换接口地址
+
+V3 之后所有代码（含 Web 版）都走 `src/agent/client.py`，模型名和接口地址在那里读环境变量：
+
+```powershell
+# 临时（只影响当前窗口）
+$env:ARK_MODEL = "doubao-seed-1-6-250615"
+$env:ARK_MAX_TOKENS = "2048"
+
+# 永久（新开窗口也生效）
+setx ARK_MODEL "doubao-seed-1-6-250615"
+```
+
+不设置就用默认值 `deepseek-v4-1-flash-260910`。页面上看到「模型 …」就是当前生效的那个。
+
+两条前提：新模型要能用 **Anthropic Messages 协议**调用（本项目发 `x-api-key` + `anthropic-version`），且你的账号有权限。
+V0/V1/V2 是「抽公共模块之前」的教学版本，各自文件顶部仍写死了 `MODEL`，改那三个文件才影响它们。
+
 ### 运行
 
 ```powershell

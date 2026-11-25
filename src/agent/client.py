@@ -22,11 +22,43 @@ import sys  # 往 stderr 打重试提示
 
 import requests
 
-API_URL = "https://ark.cn-beijing.volces.com/api/coding/v1/messages"
-MODEL = "deepseek-v4-1-flash-260910"
+
+def _int_env(name: str, default: int) -> int:
+    """读一个整数环境变量；没设置或写错了就退回默认值。
+
+    为什么不直接 int(os.environ[...])？
+    因为环境变量是人工填的，"4096 " 或 "4k" 这种输入很常见，
+    写错就崩在 import 阶段，报错还看不出是哪个变量。
+    """
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"提示：环境变量 {name}={raw!r} 不是整数，已忽略。", file=sys.stderr)
+        return default
+
+API_URL = os.environ.get(
+    "ARK_API_URL",
+    "https://ark.cn-beijing.volces.com/api/coding/v1/messages",
+).strip()
+
+# ── 想换模型，改环境变量，不用改代码 ────────────────────
+#   临时（只对当前窗口有效）：
+#       $env:ARK_MODEL = "doubao-seed-1-6-250615"
+#   永久（新开窗口也有效）：
+#       setx ARK_MODEL "doubao-seed-1-6-250615"
+#   看当前生效的是哪个：页面底部的「模型 …」/ 日志里的 session_start。
+#
+#   换之前要确认两件事：
+#   1. 这个模型能用 Anthropic Messages 协议调用（本项目发的是
+#      x-api-key + anthropic-version，不是 OpenAI 的 Bearer）
+#   2. 你的账号有权限、且这个 model id 拼写完全正确
+MODEL = os.environ.get("ARK_MODEL", "deepseek-v4-1-flash-260910").strip()
 
 # 比 V0 的 512 大：V3 之后模型要输出工具调用 + 计划文本，512 容易截断。
-MAX_TOKENS = 1024
+MAX_TOKENS = _int_env("ARK_MAX_TOKENS", 1024)
 
 
 class ModelError(Exception):

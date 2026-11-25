@@ -435,6 +435,9 @@ resetBtn.addEventListener("click", () => {
   try {
     const cfg = await (await fetch("/api/config")).json();
     hasKey = !!cfg.has_key;
+    if (cfg.model) {
+      el("hint").textContent = `可写范围：D:\\ 与 E:\\ · 模型 ${cfg.model}`;
+    }
   } catch (_) {
     hasKey = false;
   }

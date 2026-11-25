@@ -34,6 +34,7 @@ SRC = Path(__file__).resolve().parents[1]
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from agent.client import MODEL, API_URL  # noqa: E402
 from web.controller import Controller  # noqa: E402
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -127,7 +128,9 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
                 # 只回答「有没有」，绝不把 key 发出去。
                 self._json(200, {
                     "has_key": bool(os.environ.get("ARK_API_KEY")),
-                    "model": os.environ.get("ARK_MODEL", "deepseek-v4-1-flash-260910"),
+                    # 报的是 client.py 里真正生效的那个值（可能来自环境变量）
+                    "model": MODEL,
+                    "api_url": API_URL,
                     "root": controller.state()["root"],
                 })
                 return
