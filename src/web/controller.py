@@ -29,7 +29,9 @@ from web.adapters import WebAsk, WebLog
 from web.events import EventBus
 
 # 页面能看到的阶段。和存档里的 phase 是同一套词，避免两套状态机对不上。
-PHASES = ("idle", "planning", "awaiting_approval", "executing", "done", "rejected")
+# 「error」是 Web 版新增的：终端里一次调用失败还能继续敲下一行，
+# 页面上如果阶段停在 planning，用户会以为它还在想，所以必须有个明确的落脚点。
+PHASES = ("idle", "planning", "awaiting_approval", "executing", "done", "rejected", "error")
 
 
 class Controller:
@@ -99,6 +101,10 @@ class Controller:
     def confirm(self, rid: str, decision: str) -> bool:
         return self._ask.resolve(rid, decision)
 
+    def events(self, after: int = 0) -> list[dict]:
+        """给 HTTP 层的增量拉取。seq 大于 after 的全部返回。"""
+        return self._bus.since(after)
+
     def plan_action(self, action: str, task_id: int | None = None, title: str = "") -> bool:
         with self._lock:
             if self._plan is None:
@@ -138,6 +144,13 @@ class Controller:
 
         threading.Thread(target=self._continue, args=(need_approval,), daemon=True).start()
         return True
+
+    def close(self) -> None:
+        """退出时把文件日志关掉。不关的话 Windows 上文件会被占住。"""
+        try:
+            self._file_log.close()
+        except Exception:
+            pass
 
     def reset(self) -> bool:
         with self._lock:
@@ -216,9 +229,12 @@ class Controller:
     def _finish(self) -> None:
         with self._lock:
             self._running = False
-        self._bus.emit("turn_end", ok=True)
+            ok = self._phase != "error"
+        self._bus.emit("turn_end", ok=ok)
 
     def _report(self, exc: Exception) -> None:
+        # 先把阶段落到 error，再报错：这样前端刷新一次也不会一直显示「规划中」。
+        self._set_phase("error")
         # 这里不能把 key 打出来：ModelError 的信息里已经做过打码，
         # 但其他异常仍可能是任意文本，所以只取类型 + 内容。
         self._bus.emit("error", message=f"{type(exc).__name__}: {exc}")

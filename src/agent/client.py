@@ -70,6 +70,41 @@ class ModelError(Exception):
     """
 
 
+# 服务端错误码 → 一句人话 + 该往哪看。
+# 只覆盖「配置类」错误：这些不重试、也不需要改代码，改账号或环境变量就行。
+# 这里刻意不包含任何 key 相关内容，错误文本会原样进日志和页面。
+_ERROR_HINTS = {
+    "InvalidSubscription": (
+        "这个 API Key 所在的账号没有有效的 CodingPlan 订阅，或订阅已过期。"
+        "去方舟控制台确认订阅，或换一个能用的模型/接口："
+        "$env:ARK_MODEL=\"...\"（可选 $env:ARK_API_URL=\"...\"）"
+    ),
+    "AuthenticationError": "API Key 无效或没有该模型的权限，检查 ARK_API_KEY 是否对应正确的账号。",
+    "InvalidApiKey": "API Key 无效，检查 ARK_API_KEY 是否复制完整、有没有多余空格。",
+    "ModelNotFound": "模型名不对，检查 ARK_MODEL 的拼写，以及账号是否开通了这个模型。",
+    "AccessDenied": "没有权限调用这个模型，检查账号是否开通、是否已实名。",
+    "RateLimitExceeded": "触发限流，等一会儿再试，或降低并发。",
+    "QuotaExceeded": "额度用完了。",
+}
+
+
+def _explain_http_error(status: int, text: str) -> str:
+    """把一坨 JSON 错误变成「HTTP 400 + 一句人话 + 原始片段」。
+
+    为什么要做这件事？
+    因为原始报错长这样：
+        HTTP 400 {"error":{"code":"InvalidSubscription","message":"Your account ... has expired"}}
+    它其实已经说清楚了，但一句话里混着英文、URL、转义符，
+    在页面的错误气泡里很难读。这里补一句中文结论，再保留原片段供核对。
+    """
+    hint = ""
+    for code, sentence in _ERROR_HINTS.items():
+        if code in text:
+            hint = sentence + "\n"
+            break
+    return f"请求失败：HTTP {status}\n{hint}服务端原文：{text[:300]}"
+
+
 def call_model(messages: list, tools: list, system: str, retries: int = 2) -> dict:
     """调一次模型，返回解析后的响应 dict。
 
@@ -128,7 +163,7 @@ def call_model(messages: list, tools: list, system: str, retries: int = 2) -> di
         # 不用 raise_for_status()：要看到服务端返回的 error.code，才知道错在哪。
         # 注意：401/400/429 不重试——它们重试也不会变好，只会多花钱。
         if resp.status_code != 200:
-            raise ModelError(f"请求失败：HTTP {resp.status_code} {resp.text[:300]}")
+            raise ModelError(_explain_http_error(resp.status_code, resp.text))
 
         try:
             return resp.json()

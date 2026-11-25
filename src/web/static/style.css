@@ -79,6 +79,7 @@ body {
 .badge[data-phase="executing"] { color: var(--blue); border-color: rgba(90, 143, 208, .4); }
 .badge[data-phase="done"] { color: var(--green); border-color: rgba(46, 163, 107, .4); }
 .badge[data-phase="rejected"] { color: var(--red); border-color: rgba(208, 86, 86, .4); }
+.badge[data-phase="error"] { color: var(--red); border-color: rgba(208, 86, 86, .55); background: rgba(208, 86, 86, .08); }
 
 .budget { font: 12px var(--mono); color: var(--muted); }
 .spacer { flex: 1; }

@@ -159,5 +159,29 @@ class TestPlanAction(unittest.TestCase):
         self.assertFalse(c.plan_action("skip", task_id=1))
 
 
+class TestErrorPhase(unittest.TestCase):
+    def test_model_error_stops_at_error_phase(self):
+        """一次调用失败后，阶段不能停在 planning，否则页面会一直显示「规划中」。"""
+        tmp = _tmpdir()
+        orig = ctrl_mod.planning_phase
+
+        def boom(goal, budget, log):
+            raise ctrl_mod.ModelError("请求失败：HTTP 400 测试")
+
+        ctrl_mod.planning_phase = boom
+        try:
+            c = Controller(sessions_dir=tmp / "sessions", logs_dir=tmp / "logs")
+            self.assertTrue(c.send("做点什么"))
+            _wait_idle(c)
+        finally:
+            ctrl_mod.planning_phase = orig
+
+        st = c.state()
+        self.assertEqual(st["phase"], "error")
+        self.assertFalse(st["running"])
+        self.assertFalse(st["can_resume"])
+        self.assertTrue(any(e["type"] == "error" for e in c.events(0)))
+
+
 if __name__ == "__main__":
     unittest.main()
