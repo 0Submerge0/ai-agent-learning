@@ -11,7 +11,7 @@
 | Python | 3.14.4（`uv run python`） |
 | 模型 | `deepseek-v4-1-flash-260910`（Anthropic Messages 协议） |
 | 服务 | `uv run python src/web/server.py`，只绑 `127.0.0.1:8765` |
-| 单元测试 | `uv run python -m unittest discover -t . -s tests` → 49 项全绿 |
+| 单元测试 | `uv run python -m unittest discover -t . -s tests` → 65 项全绿 |
 
 **方法**：用脚本通过 HTTP 接口驱动（`/api/message`、`/api/events`、`/api/confirm`、`/api/plan`、`/api/resume`），
 每张确认卡都走 `/api/confirm`，和页面按钮是同一条路径；浏览器只用来验证渲染与交互。
@@ -117,6 +117,8 @@ search_files → 同上（收到：C:/Windows）
 ## 期末审查（fresh-context reviewer）修掉的问题
 
 7 条验收通过后又做了一轮只读审查，重点查并发、恢复与越权。修掉的：
+
+> 修复后重跑了 65 项单元测试，并用真实模型做了一次写操作冒烟（规划 → 批准 → 覆盖写入 → 读回确认）：收尾汇报能在页面看到、`.bak` 正确生成、`phase=done`。没有重跑全部 7 条——改动集中在并发 / 恢复 / 事件可见性，验收覆盖的磁盘行为未变。
 
 | 问题 | 后果 | 修复 |
 |---|---|---|
