@@ -11,6 +11,7 @@
     plan      计划 + 每个任务的状态
     messages  完整对话历史（这是最大的一块）
     budget    花了多少 token（恢复时不能白拿额度）
+    mode      聊天 / 任务：决定恢复后走哪条路
 
 【phase 是干什么的】
 它决定 /resume 之后能做什么：
@@ -73,13 +74,16 @@ class SessionStore:
         # removeprefix 是 Python 3.9+：把 "session-20261111-150000" 还原成 "20261111-150000"
         self.session_id = self.path.stem.removeprefix("session-")
 
-    def save(self, *, goal: str, phase: str, plan, messages: list, budget) -> None:
+    def save(self, *, goal: str, phase: str, plan, messages: list, budget, mode: str = "task") -> None:
         """保存一次快照。
 
         参数列表开头的 * 表示「后面所有参数必须写成关键字形式」：
             store.save(goal=..., phase=...)  ✅
             store.save("目标", "executing", ...)  ❌
-        五个参数的顺序很容易记错，强制写名字能避免调反。
+        参数顺序很容易记错，强制写名字能避免调反。
+
+        mode 有默认值，是为了兼容旧调用方（测试、REPL）：
+        没传就当「任务模式」，旧存档读出来也不会因为缺字段而报错。
         """
         self.dir.mkdir(parents=True, exist_ok=True)
 
@@ -93,6 +97,7 @@ class SessionStore:
             # messages 就是模型看到的历史，原样存
             "messages": messages,
             "budget": budget.to_dict(),
+            "mode": mode,
             "updated_at": datetime.now().isoformat(timespec="seconds"),
         }
 
