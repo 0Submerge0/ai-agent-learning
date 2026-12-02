@@ -150,5 +150,22 @@ class TestServer(unittest.TestCase):
         self.assertIn("has_key", data)
 
 
+    def test_set_mode(self):
+        status, data = self._post("/api/mode", {"mode": "chat"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["mode"], "chat")
+        status, body = self._get("/api/state")
+        self.assertEqual(json.loads(body)["mode"], "chat")
+
+    def test_bad_mode_is_400(self):
+        status, data = self._post("/api/mode", {"mode": "voice"})
+        self.assertEqual(status, 400)
+        self.assertIn("error", data)
+
+    def test_state_has_mode(self):
+        status, body = self._get("/api/state")
+        self.assertEqual(json.loads(body)["mode"], "task")
+
+
 if __name__ == "__main__":
     unittest.main()

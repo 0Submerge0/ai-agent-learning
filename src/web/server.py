@@ -228,6 +228,20 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
                 self._json(200, {"ok": True})
                 return
 
+            if route == "/api/mode":
+                mode = str(data.get("mode") or "")
+                if mode not in ("task", "chat"):
+                    self._error(400, "mode 只能是 task 或 chat")
+                    return
+                if not controller.set_mode(mode):
+                    self._error(
+                        409,
+                        "现在不能切模式：正在跑，或还有没做完的计划（先点「继续」或「新建」）",
+                    )
+                    return
+                self._json(200, {"ok": True, "mode": mode})
+                return
+
             if route == "/api/resume":
                 if not controller.resume():
                     self._error(409, "现在没有可继续的状态（被拒绝或已完成的计划不会被执行）")
