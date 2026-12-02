@@ -12,10 +12,15 @@
       <span class="conn" id="conn-dot" title="已连接"></span>
       本地 Agent
     </div>
+    <div class="modeswitch" id="modeswitch" role="group" aria-label="模式">
+      <button class="mode" data-mode="task" type="button">任务</button>
+      <button class="mode" data-mode="chat" type="button">聊天</button>
+    </div>
     <span class="badge" id="phase-badge" data-phase="idle">空闲</span>
     <span class="budget" id="budget">预算 —</span>
     <div class="spacer"></div>
     <button class="btn ghost hidden" id="btn-resume">继续上次</button>
+    <button class="btn ghost hidden" id="btn-promote" type="button">转成任务</button>
     <button class="btn ghost" id="btn-reset">新建</button>
   </header>
 
@@ -24,9 +29,16 @@
       <div class="banner hidden" id="banner"></div>
       <div class="stream" id="stream">
         <div class="empty" id="empty">
-          <p>说一个要在这台机器上完成的文件任务。</p>
-          <p class="muted">比如：「把 D:\照片 里这个月的截图挑出来，按月份建文件夹放进去」</p>
-          <p class="muted tiny">能改 D:\ 与 E:\；C:\ 会被拒绝；每次写操作都会先问你。</p>
+          <div id="empty-task">
+            <p>说一个要在这台机器上完成的文件任务。</p>
+            <p class="muted">比如：「把 D:\照片 里这个月的截图挑出来，按月份建文件夹放进去」</p>
+            <p class="muted tiny">能改 D:\ 与 E:\；C:\ 会被拒绝；每次写操作都会先问你。</p>
+          </div>
+          <div id="empty-chat" class="hidden">
+            <p>问点什么，或者让我看看某个文件 / 目录。</p>
+            <p class="muted">比如：「D:\zjy\AI\src 的目录结构合理吗」「controller.py 在干什么」</p>
+            <p class="muted tiny">聊天模式只能看文件，不能改；要改文件点右上角「转成任务」。</p>
+          </div>
         </div>
       </div>
 

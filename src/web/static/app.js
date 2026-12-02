@@ -25,6 +25,7 @@ let hasKey = true;
 let connected = true;
 let bannerNote = "";              // 服务端或网络给的一句话
 let pendingCards = new Map();     // id -> element
+let mode = "task";                // "task" | "chat"，由 /api/state 决定
 
 const PHASE_TEXT = {
   idle: "空闲",
@@ -34,6 +35,7 @@ const PHASE_TEXT = {
   done: "已完成",
   rejected: "已拒绝",
   error: "出错",
+  chatting: "对话中",
 };
 
 // ── 小工具 ──────────────────────────────────────────────
@@ -275,7 +277,43 @@ function syncComposer() {
   input.disabled = busy;
   sendBtn.disabled = busy;
   if (busy) input.placeholder = state.awaiting_confirm || pendingCards.size ? "先处理上面的确认…" : "正在执行…";
+  else if (mode === "chat") input.placeholder = "随便问…（Enter 发送，Shift+Enter 换行）";
   else input.placeholder = "说点什么…（Enter 发送，Shift+Enter 换行）";
+}
+
+// 切换界面上的模式痕迹：开关高亮、空状态文案、转成任务按钮、右栏计划面板。
+// 只改界面，不碰服务端——服务端的状态由 /api/state 的 mode 决定。
+function applyMode(m) {
+  mode = m === "chat" ? "chat" : "task";
+  document.body.classList.toggle("mode-chat", mode === "chat");
+  document.querySelectorAll("#modeswitch .mode").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+  el("empty-task").classList.toggle("hidden", mode === "chat");
+  el("empty-chat").classList.toggle("hidden", mode !== "chat");
+  el("btn-promote").classList.toggle("hidden", mode !== "chat");
+  syncComposer();
+}
+
+async function switchMode(next) {
+  if (next === mode) return;
+  try {
+    const res = await fetch("/api/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: next }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      bannerNote = data.error || "切模式失败";
+      renderBanner();
+      return;
+    }
+    applyMode(next);
+  } catch (_) {
+    bannerNote = "切模式失败：连接不上服务";
+    renderBanner();
+  }
 }
 
 function renderBanner() {
@@ -344,6 +382,11 @@ function applyState(s) {
   }
 
   state = s;
+  applyMode(s.mode);
+  // 跑着的时候不允许切：切过去历史会被压平，正在跑的那一轮就断了。
+  document.querySelectorAll("#modeswitch .mode").forEach((b) => {
+    b.disabled = !!s.running;
+  });
   badge.dataset.phase = s.phase;
   badge.textContent = PHASE_TEXT[s.phase] || s.phase;
   const b = s.budget || {};
@@ -401,6 +444,9 @@ function handle(ev) {
     case "phase":
       badge.dataset.phase = ev.phase;
       badge.textContent = PHASE_TEXT[ev.phase] || ev.phase;
+      break;
+    case "mode":
+      applyMode(ev.mode);
       break;
     case "error":
       renderError(ev.message || "出错了");
@@ -490,6 +536,26 @@ input.addEventListener("keydown", (e) => {
   }
 });
 input.addEventListener("input", autoGrow);
+
+// 模式开关：只在空闲时能点（运行中按钮会被 disable）。
+document.querySelectorAll("#modeswitch .mode").forEach((btn) => {
+  btn.addEventListener("click", () => switchMode(btn.dataset.mode));
+});
+
+// 「转成任务」：把最后一句用户消息填进输入框，不自动发送。
+// 自动发出去等于替用户决定「这句话是个任务」，很容易误触发计划。
+el("btn-promote").addEventListener("click", async () => {
+  const users = stream.querySelectorAll(".msg.user");
+  const last = users[users.length - 1];
+  const text = last ? last.textContent.trim() : "";
+  await switchMode("task");
+  if (mode !== "task") return;   // 切失败了（有未收口的计划），别改输入框
+  if (text) {
+    input.value = text;
+    autoGrow();
+  }
+  input.focus();
+});
 
 resumeBtn.addEventListener("click", () => {
   resumeBtn.disabled = true;

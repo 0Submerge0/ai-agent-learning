@@ -77,12 +77,39 @@ body {
 .badge[data-phase="planning"],
 .badge[data-phase="awaiting_approval"] { color: var(--amber); border-color: rgba(217, 171, 74, .4); }
 .badge[data-phase="executing"] { color: var(--blue); border-color: rgba(90, 143, 208, .4); }
+.badge[data-phase="chatting"] { color: var(--blue); border-color: rgba(90, 143, 208, .4); }
 .badge[data-phase="done"] { color: var(--green); border-color: rgba(46, 163, 107, .4); }
 .badge[data-phase="rejected"] { color: var(--red); border-color: rgba(208, 86, 86, .4); }
 .badge[data-phase="error"] { color: var(--red); border-color: rgba(208, 86, 86, .55); background: rgba(208, 86, 86, .08); }
 
 .budget { font: 12px var(--mono); color: var(--muted); }
 .spacer { flex: 1; }
+
+/* ── 模式开关（任务 / 聊天） ───────────────────────────── */
+
+.modeswitch {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.modeswitch .mode {
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.modeswitch .mode:hover:not(:disabled):not(.active) { background: var(--panel-2); }
+.modeswitch .mode.active { background: #1c2330; color: var(--text); }
+.modeswitch .mode:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 聊天模式没有计划：右栏只留执行流水 */
+body.mode-chat .plan-panel { display: none; }
 
 .btn {
   font: inherit;
