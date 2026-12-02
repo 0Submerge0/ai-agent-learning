@@ -350,7 +350,7 @@ class TestWebAsk(unittest.TestCase):
 **Files:** Create `src/web/server.py`; Test `tests/test_server.py`
 
 **Interfaces:**
-- Produces: `def make_server(controller, port: int = 8000) -> ThreadingHTTPServer`；`def main() -> None`
+- Produces: `def make_server(controller, port: int = 8765) -> ThreadingHTTPServer`；`def main() -> None`
 
 - [ ] **Step 1: 写失败测试**：起服务在随机端口，`GET /api/state` 返回 200 且 JSON 含 `phase`；`GET /api/events?after=0` 返回 `{"events": [...]}`
 - [ ] **Step 2: 跑测试确认失败**
@@ -383,6 +383,6 @@ class TestWebAsk(unittest.TestCase):
 ## Task 10: 验收
 
 - [ ] 逐条跑 spec §13 的 7 条验收，记录结果到 `docs/notes/web-acceptance.md`
-- [ ] 全量 `uv run python -m unittest discover -s tests -v` 必须全绿
+- [ ] 全量 `uv run python -m unittest discover -t . -s tests -v` 必须全绿
 - [ ] `git add docs/notes/web-acceptance.md && git commit -m "docs: Web 版验收记录"`
 - [ ] `git push origin master`

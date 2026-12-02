@@ -11,7 +11,7 @@
 
 ## 它现在能做什么
 
-到 V6 为止，它是一个**会先提交计划、等你批准、再逐步执行、断了能接着做、卡住了你还能改计划**的命令行助手：
+到 V6 为止，它是一个**会先提交计划、等你批准、再逐步执行、断了能接着做、卡住了你还能改计划**的助手。有两个入口：命令行（V0–V6 各一版）和浏览器（Web 版，日常用这个）。
 
 - 多轮对话，记得你之前说过什么（`/clear` 可清空记忆）
 - 自己决定要不要调用工具、调哪个、传什么参数
@@ -20,9 +20,11 @@
 - 执行时逐项更新任务状态（`pending / in_progress / done / failed / skipped`）
 - **会话可存档可恢复**：`/resume` 接着上次的进度做，不用重来
 - **计划可以改**：`/skip` `/retry` `/edit` `/add` `/rm`，改完 `/go` 接着跑（V6）
-- **只能操作 `workspace/` 目录**，越界直接拒绝
-- **两道闸门**：计划审批 `y/N` + 每个写操作 `y/N`
+- **Web 版**：浏览器里对话，左栏看对话与确认卡，右栏看计划进度与执行流水；服务重启后接着做
+- **可写范围是 `D:\` 与 `E:\`**（Web 版与 V3 起的命令行版共用同一个沙箱），`C:\` 一律拒绝
+- **两道闸门**：计划审批 + 每个写操作确认；覆盖已有文件前自动留 `.bak`
 - 每次会话写 JSONL 日志（`logs/`），并按 token 计预算（默认 100000，可用 `MAX_SESSION_TOKENS` 覆盖）
+- **不提供删除工具**：这是有意为之的不变量
 
 ---
 
@@ -101,7 +103,7 @@ uv run python src/v1_tool.py "看看当前目录里有什么文件"
 # V2：多轮对话（记住你说过什么）
 uv run python src/v2_repl.py
 
-# V3：文件整理（只能操作 workspace，写操作要确认）
+# V3：文件整理（D:/E: 之内，写操作要确认）
 uv run python src/v3_files.py
 
 # V4：多工具助手（先勘察、再计划、再执行；带日志与预算）
@@ -122,10 +124,10 @@ $env:MAX_SESSION_TOKENS = "80000"
 V2 / V3 / V4 / V5 / V6 是交互式 REPL：
 
 ```
-你> 把 workspace 里的图片都移动到 images 目录
+你> 把 D:\照片 里的图片都移动到 D:\照片\images
 助手> （先列计划，问你是否确认）
 你> y
-[计划] 创建目录 workspace/images
+[计划] 创建目录 D:/照片/images
 执行? (y/N) y
 ...
 /clear   # 清空记忆（V4 起同时重置预算；V5/V6 还清空计划，但不删存档）
@@ -136,7 +138,66 @@ V2 / V3 / V4 / V5 / V6 是交互式 REPL：
 /exit    # 退出
 ```
 
+相对路径现在落到 `D:\`（`sandbox.DEFAULT_ROOT`），所以跨盘操作请写全路径。
+
 V4 / V5 启动时还会打印本次日志路径，例如 `logs/session-20261110-115235.log`。
+
+---
+
+## Web 版（推荐日常使用）
+
+命令行版适合看原理，日常用浏览器版：同样的规划 / 审批 / 执行 / 恢复，但计划、每一步工具调用、确认卡都在页面上，不用盯着终端。
+
+### 启动
+
+```powershell
+# 1) 从「用户环境变量」里取 key，避免每次手输（不会打印出来）
+$env:ARK_API_KEY = [Environment]::GetEnvironmentVariable('ARK_API_KEY','User')
+
+# 2) 可选：换端口（默认 8765）
+$env:PORT = "8765"
+
+# 3) 启动
+uv run python src/web/server.py
+```
+
+然后打开 <http://127.0.0.1:8765/>。服务只绑 `127.0.0.1`，局域网里的其他机器访问不到。
+
+### 页面上有什么
+
+- **顶栏**：当前阶段（空闲 / 规划中 / 等批准 / 执行中 / 已完成 / 出错）、token 预算、当前模型名、「新建」
+- **左栏（对话）**：你的话、助手的话、确认卡（允许 / 拒绝）、可折叠的工具调用行
+- **右栏（驾驶舱）**：计划进度条、每个任务的跳转（跳过 / 重试）、执行流水
+- **确认卡**：写操作会显示「写到哪个路径、多少字符、是否覆盖、内容预览」，点「允许」才落盘；不点就一直等（有超时，超时按拒绝处理）
+- **执行中改计划**：右栏点「跳过」后，下一轮模型看到的就是改过的计划——不需要再补一句「我跳过了任务 4」
+
+### 重启之后
+
+关掉服务再启动，页面会恢复出上次的计划与对话历史，但**不会自动继续执行**：阶段停在「等批准」或「执行中」，你点「继续」或「批准」它才动。这是故意的——重启后环境可能已经变了，自动跑等于替你授权。
+
+### 接口
+
+页面就是一个静态单页 + 几个 JSON 接口，没有框架、没有构建步骤：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/state` | 阶段、计划、预算、`running` / `can_resume` |
+| GET | `/api/events?after=<seq>` | 增量事件（消息、工具调用、确认卡、计划变更） |
+| POST | `/api/message` | 发一句话，起一个 turn |
+| POST | `/api/confirm` | 回答确认卡：`{"id": "...", "decision": "yes" \| "no"}` |
+| POST | `/api/plan` | 改计划：`skip` / `retry` |
+| POST | `/api/resume` | 从存档继续 |
+| POST | `/api/reset` | 新会话（不删存档） |
+
+想用脚本驱动（比如验收），直接打这些接口即可，和页面走同一条路径。逐条验收记录见 [`docs/notes/web-acceptance.md`](docs/notes/web-acceptance.md)。
+
+### 已知限制
+
+- **没有登录**：只适合本机单用户；不要把端口映射到公网。
+- **一次只跑一个 turn**：正在跑时再发消息返回 409。
+- **有没做完的计划时，先「继续」或「新建」**：直接发新消息会返回 409，避免把恢复点冲掉。
+- **轮询 700ms**：单用户够用；多标签页各拉一份事件，没有做跨页同步。
+- **页面只显示预算总量**：逐次 token 用量在 `logs/session-*.log` 里。
 
 ---
 
@@ -165,22 +226,28 @@ src/
   v4_assistant.py     # V4：多工具 + 规划 + 日志 + 预算入口
   v5_planner.py       # V5：显式计划 + 审批 + 断点恢复入口
   v6_control.py       # V6：计划可修改 + 人工接管入口
+  web/                # 浏览器版（标准库 HTTP + 原生前端）
+    server.py         #   路由、静态文件、只绑 127.0.0.1
+    controller.py     #   后台 turn 线程、确认、计划命令、恢复
+    adapters.py       #   WebAsk（替代 input）、WebLog（结构化日志转发）
+    events.py         #   线程安全事件总线（seq 单调递增）
+    static/           #   index.html / style.css / app.js，无构建
   agent/              # V3 起抽出的公共包
     client.py         #   和模型通信（发请求、重试、解析）
     tools.py          #   V3 的 4 个工具（V4/V5 不改它，保留快照）
-    sandbox.py        #   路径校验（只能操作 workspace）
-    tools_v4.py       #   V4 的 6 个工具 + 日志摘要
+    sandbox.py        #   路径校验（D:/ 与 E:/ 两个根）
+    tools_v4.py       #   V4 的 6 个工具 + 日志摘要 + 覆盖前备份
     tools_v5.py       #   V5：阶段化工具集（规划只读 / 执行可写）
     plan.py           #   V5：Task / Plan 状态机（V6 加了 5 个人工操作方法）
     session_store.py  #   V5：会话原子存档（供 /resume）
     logger.py         #   JSONL 会话日志
     budget.py         #   token 预算（V5 加了 to_dict/restore）
-
-workspace/            # agent 唯一被允许改动的目录
+tests/                # unittest（49 项），tests/__init__.py 负责把 src/ 放进 sys.path
+workspace/            # V3–V4 教学示例用的目录；沙箱本身已放开到 D:/E:
 logs/                 # 会话日志（已 gitignore）
 sessions/             # 会话存档，含对话内容（已 gitignore）
 docs/
-  notes/              # v0.md ~ v5.md：每版讲义
+  notes/              # v0.md ~ v6.md 讲义、web-acceptance.md 验收记录
   superpowers/
     specs/            # 设计文档
     plans/            # 每版实现计划
@@ -194,15 +261,26 @@ docs/
 
 ### 1. 沙箱
 
-所有文件操作只能发生在 `workspace/` 之内。实现是 `agent/sandbox.py` 里的 `safe_path()`：
+所有文件操作只能发生在 `D:\` 或 `E:\` 之内，`C:\` 一律拒绝（包括只读工具）。实现是 `agent/sandbox.py` 里的 `safe_path()`：
 
 ```python
 target = (p if p.is_absolute() else base / p).resolve()
-if not target.is_relative_to(base):
-    raise ValueError("路径越界")
+
+# 先看是不是系统目录（回收站、卷影、MSI 临时目录）
+if _is_denied(target):
+    raise ValueError("该路径属于系统目录，不允许操作")
+
+# 再确认落在任意一个允许的根之下
+for allowed in ALLOWED_ROOTS:          # [D:/, E:/]
+    if target.is_relative_to(allowed.resolve()):
+        break
+else:
+    raise ValueError("路径越界，只允许操作以下磁盘：D:\\、E:\\")
 ```
 
-`resolve()` 会把 `..` 和符号链接折回真实位置，所以 `../src`、绝对路径、软链接穿透都会被拒绝。
+`resolve()` 会把 `..` 和符号链接折回真实位置，所以 `../src`、绝对路径、软链接穿透都会被拒绝；`is_relative_to()` 按路径段比较，`D:\data_evil` 不会被误判成 `D:\data` 的子目录。`search_files` 会跟进符号链接，所以它对每个命中项再验一次根，不只验搜索起点。
+
+注意：沙箱是**全局**的，V3–V6 命令行版与 Web 版共用同一份 `ALLOWED_ROOTS`。想改范围只改 `sandbox.py` 顶部那一处。
 
 ### 2. 两道闸门：先批计划，再批动作
 
@@ -214,16 +292,19 @@ V5 起，动手之前有两道独立确认：
 批准这个计划? (y/N) y
 ```
 
-**第二道，写操作确认**（`tools_v4.py`）：`mkdir` / `move_file` / `write_file` 默认只打印计划，用户输入 `y` 才执行：
+**第二道，写操作确认**（`tools_v4.py`）：`mkdir` / `move_file` / `write_file` 默认只打印计划，用户答 `y` 才执行：
 
 ```python
 WRITE_TOOLS = WRITE_TOOLS_V3 | {"write_file"}
 
 if name in WRITE_TOOLS:
-    print(f"[计划] {describe_write_v4(name, args)}")
-    if input("执行? (y/N) ").strip().lower() != "y":
+    plan = describe_write_v4(name, args)      # 含内容预览、是否覆盖
+    answer = (ask or input)(plan + "\n执行? (y/N) ")
+    if answer.strip().lower() != "y":
         return "用户拒绝了这次操作，未执行。"
 ```
+
+`ask` 是注入的「问人」函数：命令行版用 `input`，Web 版用 `WebAsk`（把问题变成页面上的确认卡，超时按拒绝处理）。同一个闸门，两种界面。
 
 为什么分开：批计划回答「这件事要不要做」，批写操作回答「这一步现在能不能落盘」。合成一道，等于批了一份 7 步计划就授权 20 次磁盘写入。
 
@@ -233,7 +314,7 @@ if name in WRITE_TOOLS:
 
 规划阶段发给模型的工具清单里只有 `list_dir` / `read_file` / `search_files` / `create_plan`，执行阶段才有 6 个写工具。模型自己编一个工具名也调不出来——分发函数会明确返回「规划阶段不能调用 write_file」。权限边界写在代码里，不写在提示词里。
 
-V6 起还有一条：**改计划的能力只给 REPL**。`/skip` `/retry` `/edit` `/add` `/rm` 都不在模型工具清单里，模型能改的只有任务状态（`update_task`）。你批准的是这份计划，它就只能执行这份计划。
+V6 起还有一条：**改计划的能力只给人和页面**。`/skip` `/retry` `/edit` `/add` `/rm` 都不在模型工具清单里，Web 版也只有右栏的计划面板能改；模型能改的只有任务状态（`update_task`）。你批准的是这份计划，它就只能执行这份计划。
 
 ### 4. 不提供 shell
 
@@ -250,6 +331,16 @@ API Key 只从 `ARK_API_KEY` 环境变量读取，`.env` 已被 `.gitignore` 忽
 V4/V5 的日志写到 `logs/`（已 gitignore）。`user_message` 只记字符数、不记原文；`write_file` 的参数只记 `path / chars / overwrite`，不记全文。日志用于事后查「做了什么、花了多少」，不是用来存档聊天内容。
 
 V5 的会话存档写在 `sessions/`（已 gitignore）。它**必须**保存完整 `messages`——否则恢复出来的模型就失忆了。所以它比日志敏感得多：目录不提交、不分享。日志里也不会出现 API Key（key 只从环境变量读，从不进 messages）。
+
+### 7. Web 版的本机校验
+
+只绑 `127.0.0.1` 还不够：你浏览的任意网页都能向 `127.0.0.1:8765` 发请求。所以 HTTP 层还加了三道：
+
+- `Host` 必须是 `127.0.0.1` / `localhost`（挡 DNS rebinding）
+- 带 `Origin` 的请求必须同源（挡跨站 fetch / 表单）
+- `POST` 只收 `application/json`（跨站表单发不出这个类型，会先触发预检）
+
+脚本 / curl 没有 `Origin`，照常可用——它们本来就能直接读写本地文件，不算额外风险。确认卡的超时按**拒绝**处理，服务重启后也不会自动续跑。
 
 ---
 

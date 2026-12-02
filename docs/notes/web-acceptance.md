@@ -114,6 +114,26 @@ search_files → 同上（收到：C:/Windows）
 | 停在 executing 没有出路 | 转满轮次/被截断后 `running=false` 但页面仍显示「执行中」，没有「继续」 | 停在 `executing` 时置 `can_resume=true`，页面出现「继续」（`e3fe57f`） |
 | 模型名写死在代码里 | 换模型要改源码 | `ARK_MODEL` / `ARK_API_URL` / `ARK_MAX_TOKENS` 环境变量覆盖（`60e3b24`） |
 
+## 期末审查（fresh-context reviewer）修掉的问题
+
+7 条验收通过后又做了一轮只读审查，重点查并发、恢复与越权。修掉的：
+
+| 问题 | 后果 | 修复 |
+|---|---|---|
+| `resume()` 不校验 `can_resume` | 被拒绝的计划一个 POST 就能执行 | 只有 `can_resume` 为真才放行；`rejected` / `done` 一律拒绝 |
+| 执行阶段收尾汇报没进事件流 | 页面只看到任务全绿，看不到它最后说了什么、哪步失败 | 出口 4 补 `plan_text` 日志 |
+| 前端 `lastSeq` 不随服务重启复位 | 重启后页面静默不更新，确认卡不出现 | `/api/state` 带 `instance`，变化时整页重载 |
+| 存档并发写共用 `.tmp` | 两份快照可能互相覆盖、JSON 损坏 | `SessionStore` 加锁 + 随机 tmp 名；`Plan` 自带锁 |
+| 规划失败 / 预算用完页面无提示 | 徽章回到「空闲」，用户不知道为什么 | `planning_give_up`、`budget_exhausted` 都转成可见消息 |
+| 出错不存档 | 重启后回到上一份 `executing`，错误原因丢失 | `_report` 里落 `error` 存档，并给「重试上次」 |
+| 跨站请求可改计划 | 任意网页可 POST `/api/reset`、`/api/plan` | 校验 `Host` / `Origin`，POST 只收 `application/json` |
+| 坏存档会让服务起不来 | 一个手工改坏的 JSON 导致整个进程崩 | 恢复失败降级为空会话 + 错误条 |
+| `search_files` 默认整盘 rglob | 模型少传 `path` 就可能扫 D: 几分钟 | `path` 改为必填，遍历上限 20000 项 |
+| `read_file` / `list_dir` 全量读 | 误读几 GB 文件会把内存打满 | 分块读、目录只取前 200 项 |
+| 中文输入法回车直接发送 | 选词时发出半截拼音 | 判断 `isComposing` |
+
+修完补了 16 项测试（49 → 65），覆盖 resume 闸门、跨站请求、坏存档、搜索必填 `path`、收尾汇报事件。
+
 ## 已知限制（有意为之，不是缺陷）
 
 - **没有删除工具**：这是不变量。要删文件请自己删，或后续单独设计「删除 + 回收站」。
