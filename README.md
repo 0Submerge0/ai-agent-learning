@@ -175,15 +175,28 @@ uv run python src/web/server.py
 
 关掉服务再启动，页面会恢复出上次的计划与对话历史，但**不会自动继续执行**：阶段停在「等批准」或「执行中」，你点「继续」或「批准」它才动。这是故意的——重启后环境可能已经变了，自动跑等于替你授权。
 
+### 聊天模式（只读）
+
+顶栏有「任务 / 聊天」开关。聊天模式用来问问题、看代码，不规划、不写盘：
+
+- **能做**：直接对话；用 `list_dir` / `read_file` / `search_files` 看 `D:\`、`E:\` 下的文件和目录
+- **不能做**：创建 / 修改 / 移动 / 删除文件，也不能跑命令。不是靠提示词劝模型别写，而是请求里的工具清单根本没有写工具——写工具在协议层就不存在
+- **轮次上限**：一轮对话最多看 4 次文件，防止模型翻箱倒柜不回答
+- **预算共用**：和任务模式用同一个 token 预算，页面上看到的是总数
+- **想改文件**：点「转成任务」，它会把最后一句用户消息填进输入框（不自动发送），你确认后按 Enter 才进入规划
+
+聊天历史与任务历史共用一份存档，切到聊天时会把任务历史里的工具块压平成纯文本，只保留对话内容。聊天中途关掉服务，重启后回到「空闲」，历史还在，但没有「继续」——聊天没有断点续跑。
+
 ### 接口
 
 页面就是一个静态单页 + 几个 JSON 接口，没有框架、没有构建步骤：
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/state` | 阶段、计划、预算、`running` / `can_resume` |
-| GET | `/api/events?after=<seq>` | 增量事件（消息、工具调用、确认卡、计划变更） |
-| POST | `/api/message` | 发一句话，起一个 turn |
+| GET | `/api/state` | 阶段、模式、计划、预算、`running` / `can_resume` |
+| GET | `/api/events?after=<seq>` | 增量事件（消息、工具调用、确认卡、计划变更、模式切换） |
+| POST | `/api/message` | 发一句话，起一个 turn（任务模式规划，聊天模式直接对话） |
+| POST | `/api/mode` | 切模式：`{"mode": "task" \| "chat"}` |
 | POST | `/api/confirm` | 回答确认卡：`{"id": "...", "decision": "yes" \| "no"}` |
 | POST | `/api/plan` | 改计划：`skip` / `retry` |
 | POST | `/api/resume` | 从存档继续 |
@@ -226,6 +239,7 @@ src/
   v4_assistant.py     # V4：多工具 + 规划 + 日志 + 预算入口
   v5_planner.py       # V5：显式计划 + 审批 + 断点恢复入口
   v6_control.py       # V6：计划可修改 + 人工接管入口
+  chat_phase.py       # Web 聊天模式：历史压平 + 只读对话循环
   web/                # 浏览器版（标准库 HTTP + 原生前端）
     server.py         #   路由、静态文件、只绑 127.0.0.1
     controller.py     #   后台 turn 线程、确认、计划命令、恢复
@@ -242,7 +256,7 @@ src/
     session_store.py  #   V5：会话原子存档（供 /resume）
     logger.py         #   JSONL 会话日志
     budget.py         #   token 预算（V5 加了 to_dict/restore）
-tests/                # unittest（49 项），tests/__init__.py 负责把 src/ 放进 sys.path
+tests/                # unittest（93 项），tests/__init__.py 负责把 src/ 放进 sys.path
 workspace/            # V3–V4 教学示例用的目录；沙箱本身已放开到 D:/E:
 logs/                 # 会话日志（已 gitignore）
 sessions/             # 会话存档，含对话内容（已 gitignore）

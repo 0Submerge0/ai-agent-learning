@@ -145,3 +145,26 @@ search_files → 同上（收到：C:/Windows）
 - **没有登录**：只绑 `127.0.0.1`，同机可访问；不要把端口暴露到局域网。
 - **轮询 700ms**：单用户本地够用；多标签页会各自拉一份事件，但没有做去重之外的同步。
 - **页面不显示 token 明细**：只有顶栏的预算总量；逐次用量在 `logs/session-*.log` 里。
+
+## 聊天模式验收（2026-12-02）
+
+> 验收对象：`docs/superpowers/specs/2026-12-02-chat-mode-design.md` §8 的 9 条。
+> 环境：Windows / Python 3.14.4 / `deepseek-v4-1-flash-260910`；单元测试 93 项全绿。
+> 方法：页面 + HTTP 接口驱动；真实模型调用。
+
+| # | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| 1 | 聊天里问目录结构 → 列目录 + 回答，无确认卡、无计划 | ✅ | 工具调用 `list_dir` / `search_files` / `read_file`；`pending` 事件 0 条；`tasks=[]`；`phase=idle` |
+| 2 | 聊天里要求改 README → 说明只能看，提示切任务 | ✅ | 回答原文：「当前是聊天模式，我只能查看文件，不能修改文件。要改 README，请切换到「任务」模式。」 |
+| 3 | 「转成任务」→ 模式变任务、输入框是上一条消息、不自动发送 | ✅ | `mode=task`、`running=false`、输入框值 = `把 README 改一下，加一句说明。`，没有新消息发出 |
+| 4 | 切回任务发文件任务 → 照旧规划 + 等批准 | ✅ | 生成 6 个任务的计划，`phase=awaiting_approval`，计划面板可见 |
+| 5 | 计划待批准时切聊天 → 拒绝并提示 | ✅ | `POST /api/mode` 返回 409：「现在不能切模式：正在跑，或还有没做完的计划（先点「继续」或「新建」）」 |
+| 6 | 聊天中刷新页面 → 历史在、模式还是聊天 | ✅ | 重载后 `body.mode-chat`、聊天按钮高亮、历史消息由 `_emit_history` 回放 |
+| 7 | 聊天中杀进程重启 → 模式聊天、历史在、没有「继续」 | ✅ | 重启后 `mode=chat`、`phase=idle`、`can_resume=false`，两条历史消息带 `restored=true` 回放 |
+| 8 | 中文输入法选词回车不发送（回归） | ✅ | 合成 `isComposing=true` 的 Enter 后输入框内容仍在、`running=false`、没有新用户消息 |
+| 9 | 全量单元测试全绿 | ✅ | `uv run python -m unittest discover -t . -s tests` → 93 项 OK |
+
+**真实冒烟**：`reset → mode=chat → message（问 src 下 .py 文件）`，模型连续调用 `list_dir` / `search_files` / `read_file` 后给出回答；事件流里只有 `message` / `tool_call` / `tool_result` / `phase` / `turn_end`，零 `pending`，`mode=chat`、`tasks=[]`、`phase=idle`。
+
+验收 4/5 用 `D:\_agent_chat_check` 作目标，计划被拒绝，磁盘未发生创建。
+
