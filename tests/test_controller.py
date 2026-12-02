@@ -322,5 +322,128 @@ class TestCorruptSession(unittest.TestCase):
         self.assertTrue(any(e["type"] == "error" for e in c.events(0)))
 
 
+class TestChatMode(unittest.TestCase):
+    def _new(self, tmp):
+        return Controller(sessions_dir=tmp / "sessions", logs_dir=tmp / "logs")
+
+    def test_default_mode_is_task(self):
+        self.assertEqual(self._new(_tmpdir()).state()["mode"], "task")
+
+    def test_set_mode_chat(self):
+        c = self._new(_tmpdir())
+        self.assertTrue(c.set_mode("chat"))
+        self.assertEqual(c.state()["mode"], "chat")
+        self.assertFalse(c.set_mode("voice"))
+
+    def test_set_mode_flattens_history(self):
+        c = self._new(_tmpdir())
+        with c._lock:
+            c._messages = [
+                {"role": "user", "content": "整理照片"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "先看看"},
+                    {"type": "tool_use", "id": "t1", "name": "create_plan", "input": {}},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "计划已创建"},
+                ]},
+            ]
+        self.assertTrue(c.set_mode("chat"))
+        with c._lock:
+            self.assertTrue(all(isinstance(m["content"], str) for m in c._messages))
+            self.assertEqual([m["role"] for m in c._messages], ["user", "assistant"])
+
+    def test_chat_send_does_not_plan(self):
+        c = self._new(_tmpdir())
+        c.set_mode("chat")
+        orig = (ctrl_mod.planning_phase, ctrl_mod.chat_phase)
+
+        def boom(*a, **k):
+            raise AssertionError("聊天模式不该调用 planning_phase")
+
+        ctrl_mod.planning_phase = boom
+        ctrl_mod.chat_phase = lambda messages, budget, log, max_iterations=None: "chat"
+        try:
+            self.assertTrue(c.send("你好"))
+            _wait_idle(c)
+        finally:
+            ctrl_mod.planning_phase, ctrl_mod.chat_phase = orig
+
+        st = c.state()
+        self.assertEqual(st["phase"], "idle")
+        self.assertEqual(st["tasks"], [])
+        self.assertFalse(st["running"])
+        self.assertTrue(any(e["type"] == "message" and e.get("role") == "user" for e in c.events(0)))
+
+    def test_chat_keeps_history_between_messages(self):
+        c = self._new(_tmpdir())
+        c.set_mode("chat")
+        orig = ctrl_mod.chat_phase
+        ctrl_mod.chat_phase = lambda *a, **k: "chat"
+        try:
+            c.send("第一句")
+            _wait_idle(c)
+            c.send("第二句")
+            _wait_idle(c)
+        finally:
+            ctrl_mod.chat_phase = orig
+        with c._lock:
+            texts = [m["content"] for m in c._messages]
+        self.assertIn("第一句", texts)
+        self.assertIn("第二句", texts)
+
+    def test_set_mode_blocked_while_plan_open(self):
+        c = self._new(_tmpdir())
+        plan = Plan(goal="整理照片")
+        plan.set_tasks(["列目录", "移动"])
+        with c._lock:
+            c._plan = plan
+            c._phase = "executing"
+            c._can_resume = True
+        self.assertFalse(c.set_mode("chat"))
+
+    def test_mode_is_restored(self):
+        tmp = _tmpdir()
+        store = SessionStore(session_id="20261202-120000", sessions_dir=tmp / "sessions")
+        store.save(
+            goal="聊聊", phase="idle", plan=None,
+            messages=[{"role": "user", "content": "你好"}], budget=Budget(), mode="chat",
+        )
+        c = self._new(tmp)
+        self.assertEqual(c.state()["mode"], "chat")
+
+    def test_chatting_phase_restores_as_idle(self):
+        tmp = _tmpdir()
+        store = SessionStore(session_id="20261202-120001", sessions_dir=tmp / "sessions")
+        store.save(
+            goal="聊聊", phase="chatting", plan=None,
+            messages=[{"role": "user", "content": "你好"}], budget=Budget(), mode="chat",
+        )
+        c = self._new(tmp)
+        st = c.state()
+        self.assertEqual(st["phase"], "idle")
+        self.assertFalse(st["can_resume"])
+
+    def test_chat_error_lands_in_error_phase(self):
+        c = self._new(_tmpdir())
+        c.set_mode("chat")
+        orig = ctrl_mod.chat_phase
+
+        def boom(*a, **k):
+            raise ModelError("请求失败：HTTP 500 测试")
+
+        ctrl_mod.chat_phase = boom
+        try:
+            c.send("x")
+            _wait_idle(c)
+        finally:
+            ctrl_mod.chat_phase = orig
+
+        st = c.state()
+        self.assertEqual(st["phase"], "error")
+        self.assertFalse(st["running"])
+        self.assertFalse(st["can_resume"])
+
+
 if __name__ == "__main__":
     unittest.main()

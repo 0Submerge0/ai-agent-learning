@@ -23,6 +23,7 @@ from agent.session_store import SessionStore
 from agent.sandbox import DEFAULT_ROOT
 from agent.logger import SessionLogger
 
+from chat_phase import chat_phase, flatten_messages
 from v5_planner import approve_plan, execution_phase, planning_phase
 from v6_control import iterations_for
 
@@ -32,7 +33,7 @@ from web.events import EventBus
 # 页面能看到的阶段。和存档里的 phase 是同一套词，避免两套状态机对不上。
 # 「error」是 Web 版新增的：终端里一次调用失败还能继续敲下一行，
 # 页面上如果阶段停在 planning，用户会以为它还在想，所以必须有个明确的落脚点。
-PHASES = ("idle", "planning", "awaiting_approval", "executing", "done", "rejected", "error")
+PHASES = ("idle", "planning", "awaiting_approval", "executing", "done", "rejected", "error", "chatting")
 
 
 class Controller:
@@ -61,6 +62,8 @@ class Controller:
         self._messages: list = []
         self._goal = ""
         self._phase = "idle"
+        # "task" 走规划 → 批准 → 执行；"chat" 只对话 + 只读工具。
+        self._mode = "task"
         self._running = False
         self._can_resume = False
 
@@ -72,6 +75,7 @@ class Controller:
         with self._lock:
             return {
                 "phase": self._phase,
+                "mode": self._mode,
                 "goal": self._goal,
                 "tasks": self._plan_snapshot()["tasks"],
                 "running": self._running,
@@ -103,12 +107,43 @@ class Controller:
             self._running = True
             self._can_resume = False
             self._goal = text
-            self._plan = None
-            self._messages = []
+            mode = self._mode
+            if mode == "chat":
+                # 聊天不清历史：连续追问靠的就是这份 messages。
+                # 压平已经在 set_mode("chat") 时做过一次，这里不再动。
+                self._messages.append({"role": "user", "content": text})
+            else:
+                # 任务每条消息都是新目标：旧历史带进来会让模型混淆。
+                self._plan = None
+                self._messages = []
 
         self._bus.emit("message", role="user", text=text)
-        self._set_phase("planning")
-        threading.Thread(target=self._turn, args=(text,), daemon=True).start()
+        if mode == "chat":
+            self._set_phase("chatting")
+            threading.Thread(target=self._chat_turn, daemon=True).start()
+        else:
+            self._set_phase("planning")
+            threading.Thread(target=self._turn, args=(text,), daemon=True).start()
+        return True
+
+    def set_mode(self, mode: str) -> bool:
+        """切换聊天 / 任务。运行中或计划未收口时不允许。"""
+        if mode not in ("task", "chat"):
+            return False
+        with self._lock:
+            if self._running:
+                return False
+            if self._can_resume and self._plan is not None:
+                return False
+            if mode == self._mode:
+                return True
+            self._mode = mode
+            if mode == "chat":
+                # 任务历史里的 create_plan / write_file 块对聊天请求既没用、
+                # 还可能被网关拒绝。切过去时压平一次。
+                self._messages = flatten_messages(self._messages)
+        self._bus.emit("mode", mode=mode)
+        self._save(self._phase)
         return True
 
     def confirm(self, rid: str, decision: str) -> bool:
@@ -218,6 +253,23 @@ class Controller:
         finally:
             self._finish()
 
+    def _chat_turn(self) -> None:
+        """聊天的一轮：调 chat_phase，结束后回到空闲。
+
+        不落 plan，也不给「继续」——聊天没有断点续跑，
+        历史本身就是现场，重启后接着问就行。
+        """
+        try:
+            with self._lock:
+                messages = self._messages
+            chat_phase(messages, self._budget, self._log.log)
+            self._set_phase("idle")
+            self._save("idle")
+        except Exception as exc:
+            self._report(exc)
+        finally:
+            self._finish()
+
     def _continue(self, need_approval: bool) -> None:
         try:
             if need_approval:
@@ -303,6 +355,7 @@ class Controller:
                     plan=self._plan,
                     messages=self._messages,
                     budget=self._budget,
+                    mode=self._mode,
                 )
         except Exception as exc:
             self._bus.emit("error", message=f"存档失败：{exc}")
@@ -330,11 +383,16 @@ class Controller:
             phase = str(data.get("phase") or "idle")
             if phase not in PHASES:
                 phase = "idle"
+            # 聊天没有断点续跑：进程在对话中途没了，重启就回到空闲，
+            # 历史还在，但不该出现「继续」。
+            if phase == "chatting":
+                phase = "idle"
 
             with self._lock:
                 self._store.adopt(latest)
                 self._goal = str(data.get("goal") or "")
                 self._phase = phase
+                self._mode = "chat" if data.get("mode") == "chat" else "task"
                 self._messages = messages
                 self._plan = plan
                 try:
@@ -358,6 +416,7 @@ class Controller:
             with self._lock:
                 self._goal = ""
                 self._phase = "idle"
+                self._mode = "task"
                 self._messages = []
                 self._plan = None
                 self._can_resume = False
