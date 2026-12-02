@@ -29,6 +29,29 @@ V5/V6 的每一句话都会被当成「任务」：先规划、等你批准、�
 ════════════════════════════════════════════════════════════
 """
 
+import json
+import time
+
+from agent.budget import Budget
+from agent.client import MAX_TOKENS, call_model, extract_text
+from agent.tools_v4 import run_tool as run_v4_tool, summarize_args
+from agent.tools_v5 import READ_ONLY_NAMES, READ_TOOLS
+# 记账和工具结果日志与任务模式完全一样，直接复用，避免两套口径。
+from v5_planner import apply_budget, log_tool_result
+
+# 一轮聊天最多让模型看几次文件。
+# 4 次够「列目录 + 读两个文件 + 回答」；再多就不是在回答，是在翻箱倒柜。
+CHAT_MAX_ITERATIONS = 4
+
+CHAT_SYSTEM = (
+    "你是本地文件助手，正在和用户聊天。\n"
+    "你可以用 list_dir / read_file / search_files 查看文件，"
+    "但不能创建、修改、移动或删除任何文件。\n"
+    "不需要看文件就能回答时，直接回答，不要为了显得勤快而乱调工具。\n"
+    "回答用中文，简短直接。\n"
+    "如果用户想改文件，告诉他切到「任务」模式（聊天模式只能看）。"
+)
+
 
 def flatten_messages(messages: list) -> list[dict]:
     """把对话历史压成「只有文本」的形状。
@@ -73,3 +96,81 @@ def flatten_messages(messages: list) -> list[dict]:
         else:
             out.append({"role": role, "content": text})
     return out
+
+
+def chat_phase(messages: list, budget: Budget, log, max_iterations: int = CHAT_MAX_ITERATIONS) -> str:
+    """跑一轮聊天。返回 "chat"（说完了）或 "chat_limit"（轮次用完）。
+
+    和 execution_phase 的区别：没有计划、没有 update_task、没有写工具，
+    也不存档——聊天没有「断点续跑」这回事，历史本身就是现场。
+    """
+    for _ in range(max_iterations):
+        # 1. 预算见底：连模型都不调，直接收。
+        #    这里必须自己记一条日志：否则页面只会看到阶段回到空闲，不知道为什么。
+        if budget.used >= budget.max_tokens:
+            log("budget_exhausted", phase="chatting", used=budget.used, max_tokens=budget.max_tokens)
+            return "chat"
+
+        # 2. 调模型。tools 只给 3 个只读工具——写工具在协议层就不存在。
+        log("model_request", phase="chatting", message_count=len(messages))
+        started = time.time()
+        data = call_model(messages, READ_TOOLS, CHAT_SYSTEM)
+        usage = data.get("usage") or {}
+        log(
+            "model_response",
+            phase="chatting",
+            stop_reason=data.get("stop_reason"),
+            elapsed_ms=round((time.time() - started) * 1000),
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            text=(extract_text(data) or "")[:2000],
+        )
+
+        # 3. 原样回填 assistant 的回复（含 thinking / tool_use 块）。
+        messages.append({"role": "assistant", "content": data["content"]})
+
+        # 4. 记账。用尽时 apply_budget 会补一条「工具未执行」，保持历史合法。
+        status, _ = apply_budget(data, budget, messages, log, "chatting")
+        if status == "exhausted":
+            return "chat"
+
+        stop = data.get("stop_reason")
+        text = extract_text(data)
+        if text.strip():
+            print("助手> " + text)
+            log("chat_text", phase="chatting", chars=len(text), text=text[:2000])
+
+        # 5. 它只是在说话 → 这一轮结束了。
+        if stop != "tool_use":
+            if stop == "max_tokens":
+                # 被输出上限截断。不说出来的话，页面看起来像「它自己想停了」。
+                log("output_truncated", phase="chatting", limit=MAX_TOKENS)
+            return "chat"
+
+        # 6. 它要看文件 → 逐个执行，按原顺序回填。
+        #    顺序很重要：tool_result 必须和 tool_use 一一对应，
+        #    少一条或顺序乱了，下一次请求会被服务端拒绝。
+        results = []
+        for block in data["content"]:
+            if block.get("type") != "tool_use":
+                continue
+            name = block["name"]
+            args = block.get("input") or {}
+            print(f"[聊天工具] {name}({json.dumps(args, ensure_ascii=False)})")
+            log("tool_call", phase="chatting", tool=name, args=summarize_args(name, args))
+            if name in READ_ONLY_NAMES:
+                # 只读工具不需要 ask（没有写操作），直接调 V4 的实现。
+                output = run_v4_tool(name, args, log=log)
+            else:
+                # 防御第二层：即使历史里见过 write_file，这里也不执行。
+                output = (
+                    f"聊天模式不能调用 {name}。只能看文件（list_dir / read_file / search_files）。"
+                    "要改文件请切到「任务」模式。"
+                )
+            log_tool_result(log, "chatting", name, output)
+            results.append({"type": "tool_result", "tool_use_id": block["id"], "content": output})
+        messages.append({"role": "user", "content": results})
+
+    # 7. 4 轮还在翻文件：停下，让用户决定要不要继续问。
+    log("chat_limit", phase="chatting", limit=max_iterations)
+    return "chat_limit"
