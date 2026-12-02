@@ -117,7 +117,7 @@ class WebLog:
         self._dispatch(event, fields)
 
     def _dispatch(self, event: str, f: dict) -> None:
-        if event == "plan_text":
+        if event in ("plan_text", "chat_text"):
             text = f.get("text") or ""
             if text.strip():
                 self._bus.emit("message", role="assistant", text=text)
@@ -162,6 +162,14 @@ class WebLog:
                      f"可以把目标说得更具体一点再发一次。）",
             )
 
+        elif event == "chat_limit":
+            # 聊天里模型一直翻文件不回答。说清楚「是我叫停的」，别让它看起来像卡死。
+            self._bus.emit(
+                "message",
+                role="assistant",
+                text=f"（这一轮看了 {f.get('limit')} 次文件，先停下；可以直接接着问。）",
+            )
+
         elif event == "session_save_error":
             # 存档是恢复的唯一依据，写失败必须让用户看见，不能只在终端打一行。
             self._bus.emit("error", message=f"存档失败：{f.get('error')}")
@@ -176,6 +184,6 @@ class WebLog:
                 "message",
                 role="assistant",
                 text=f"（模型输出被截断：单次上限 {f.get('limit')} tokens。"
-                     f"如果任务还没做完，可以点「继续」；"
+                     f"想接着说就再发一句；任务模式下也可以点「继续」。"
                      f"想一次说更多就调大 ARK_MAX_TOKENS 再启动。）",
             )

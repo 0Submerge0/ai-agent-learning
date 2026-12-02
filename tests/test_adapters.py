@@ -139,5 +139,28 @@ class TestWebLog(unittest.TestCase):
         self.assertIn("磁盘满", ev["message"])
 
 
+    def test_chat_text_becomes_message(self):
+        bus = EventBus()
+        WebLog(bus).log("chat_text", text="这是回答")
+        ev = bus.since(0)[0]
+        self.assertEqual(ev["type"], "message")
+        self.assertEqual(ev["role"], "assistant")
+        self.assertEqual(ev["text"], "这是回答")
+
+    def test_chat_limit_is_visible(self):
+        bus = EventBus()
+        WebLog(bus).log("chat_limit", limit=4)
+        ev = bus.since(0)[0]
+        self.assertEqual(ev["type"], "message")
+        self.assertIn("4", ev["text"])
+
+    def test_truncation_message_works_in_chat(self):
+        bus = EventBus()
+        WebLog(bus).log("output_truncated", limit=4096)
+        ev = bus.since(0)[0]
+        self.assertIn("ARK_MAX_TOKENS", ev["text"])
+        self.assertIn("再发一句", ev["text"])
+
+
 if __name__ == "__main__":
     unittest.main()
