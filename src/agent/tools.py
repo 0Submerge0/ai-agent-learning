@@ -22,6 +22,8 @@
 ════════════════════════════════════════════════════════════
 """
 
+from itertools import islice
+
 from .sandbox import rel, safe_path
 
 # ══════════════════════════════════════════════════════════════
@@ -92,7 +94,9 @@ def list_dir(path: str = ".") -> str:
     if not p.is_dir():
         raise ValueError(f"不是目录：{path}")
 
-    entries = sorted(p.iterdir(), key=lambda e: e.name.lower())
+    # 只取前 200 个再排序：D:/ 根目录、node_modules 这种可能有几万项，
+    # 一次性 list() 会白占内存，还可能让这一轮卡好几秒。
+    entries = sorted(islice(p.iterdir(), 200), key=lambda e: e.name.lower())
     lines = []
     for e in entries[:50]:
         name = rel(e)  # 显示成相对路径，短且省 token
@@ -100,7 +104,7 @@ def list_dir(path: str = ".") -> str:
         lines.append(f"{name}/" if e.is_dir() else f"{name}  {e.stat().st_size} B")
     if len(entries) > 50:
         # 截断必须明说，否则模型会以为目录里只有 50 个东西
-        lines.append(f"（已截断，共 {len(entries)} 条）")
+        lines.append("（已截断：只显示前 50 条，目录里可能还有更多）")
     return "\n".join(lines) if lines else "（空目录）"
 
 
@@ -110,15 +114,23 @@ def read_file(path: str, max_chars: int = 4000) -> str:
     为什么要截断？
     一个 100KB 的文件塞进上下文要花几万 token，而且大部分内容对当前任务无用。
     4000 字符是个经验值：够看清结构，又不至于太贵。
+
+    为什么只 read(max_chars + 1) 而不是整篇读进来再切？
+    D:/E: 放开之后，模型可能误读一个几 GB 的视频文件。
+    多读 1 个字符只是为了判断「还有没有下文」，内存占用是常数。
     """
     p = safe_path(path, must_exist=True)
     if not p.is_file():
         raise ValueError(f"不是文件：{path}")
     # errors="replace"：二进制文件被误读时不崩，坏字符变成替换符
-    text = p.read_text(encoding="utf-8", errors="replace")
+    with open(p, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read(max_chars + 1)
     if len(text) > max_chars:
         # 同样要告诉模型「我截断了」，否则它会以为文件就这么长
-        return text[:max_chars] + f"\n（已截断，原文共 {len(text)} 字符）"
+        return (
+            text[:max_chars]
+            + f"\n（已截断：只读前 {max_chars} 字符；文件共 {p.stat().st_size} 字节）"
+        )
     return text
 
 

@@ -32,10 +32,6 @@ DEFAULT_ROOT = ALLOWED_ROOTS[0]
 # 用全小写比较（Windows 路径不区分大小写）。
 DENY_PREFIXES = ("$recycle.bin", "system volume information", "config.msi")
 
-# 兼容旧名字：tools_v4 的 search_files 仍然按项目里的 workspace 搜。
-# 它不是一个「允许的根」，只是一个默认搜索起点。
-WORKSPACE = Path(__file__).resolve().parent.parent.parent / "workspace"
-
 
 def _is_denied(target: Path) -> bool:
     """路径里任何一段命中黑名单就拒绝。"""
@@ -64,6 +60,19 @@ def safe_path(path: str, must_exist: bool = False, root: Path | None = None) -> 
     """
     p = Path(path)
     base = (root or DEFAULT_ROOT).resolve()
+
+    # 0) 先做便宜的字符串检查，再 resolve。
+    # resolve() 对 \\server\share 或 \\?\D:\... 可能真的去连网络/碰设备，
+    # 在「一眼就该拒绝」的路径上先花这个代价不值得。
+    raw = str(path or "").strip()
+    if not raw:
+        raise ValueError("路径不能为空")
+    if raw.startswith("\\\\") or raw.startswith("//"):
+        raise ValueError(f"不支持网络路径或设备路径：{path}")
+    # Windows 的备用数据流（D:/a.txt:hidden）能绕过 exists() 判断，
+    # 覆盖时不会生成 .bak。这里直接拒绝。
+    if len(raw) > 2 and ":" in raw[2:]:
+        raise ValueError(f"不支持带冒号的备用数据流路径：{path}")
 
     # 绝对路径就原样用，相对路径就拼在 base 下面，然后统一解析成真实位置。
     target = (p if p.is_absolute() else base / p).resolve()

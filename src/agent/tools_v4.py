@@ -49,9 +49,9 @@ TOOLS_V4 = TOOLS_V3 + [
             "type": "object",
             "properties": {
                 "pattern": {"type": "string", "description": "文件名模式，如 *.jpg、*.txt、报销*"},
-                "path": {"type": "string", "description": "从哪个目录开始搜，默认 . 表示 D: 根目录"},
+                "path": {"type": "string", "description": "从哪个目录开始搜（必填），如 D:/照片"},
             },
-            "required": ["pattern"],  # path 可选，不传就从根目录搜
+            "required": ["pattern", "path"],  # 不给默认根：整盘 rglob 会把一轮拖死
         },
     },
     {
@@ -95,18 +95,25 @@ def summarize_args(name: str, args: dict) -> dict:
     return dict(args)
 
 
-def search_files(pattern: str, path: str = ".") -> str:
+def search_files(pattern: str, path: str = "") -> str:
     """按文件名模式递归搜索。只读，不需要确认。
 
     实现用 Path.rglob()，支持 *.jpg、发票* 这类通配。
+
+    为什么 path 不再有默认值？
+    D:/E: 放开后，默认 "." 就是 D: 根目录。模型少传一个参数，
+    就可能把整块盘 rglob 一遍——几十万文件、几分钟，页面看着像卡死。
+    现在必须显式给起点，并且遍历有上限。
     """
     pattern = (pattern or "").strip()
     if not pattern:
         raise ValueError("搜索模式不能为空")
+    if not (path or "").strip():
+        raise ValueError("请指定搜索目录 path（例如 D:/照片），不支持从整盘根目录搜")
 
-    # 模式只允许是「文件名模式」，不能借它跳出 workspace。
+    # 模式只允许是「文件名模式」，不能借它跳出搜索起点。
     # 这是很容易漏的一个口子：如果有人传 pattern="../../*"，
-    # rglob 会在 workspace 之外遍历。
+    # rglob 会在起点之外遍历。
     if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
         raise ValueError(f"搜索模式不能是绝对路径或包含 ..：{pattern}")
 
@@ -117,7 +124,12 @@ def search_files(pattern: str, path: str = ".") -> str:
     # 符号链接可能指向允许范围之外，逐个再验一次。
     # 这一层不能省：rglob 会跟进符号链接，而 safe_path 只校验了起点。
     hits = []
+    scanned = 0
     for entry in base.rglob(pattern):
+        scanned += 1
+        # 命中很少时 rglob 会一直扫下去。给一个硬上限，宁可少报也不能卡死。
+        if scanned > 20000:
+            break
         target = entry.resolve()
         if not any(target.is_relative_to(r.resolve()) for r in ALLOWED_ROOTS):
             continue
@@ -133,6 +145,8 @@ def search_files(pattern: str, path: str = ".") -> str:
         lines.append(f"{rel(entry)}/" if entry.is_dir() else f"{rel(entry)}  {entry.stat().st_size} B")
     if len(hits) > 50:
         lines.append("（已截断，只显示前 50 条）")
+    elif scanned > 20000:
+        lines.append("（扫描了 20000 项仍未结束，提前停止；请缩小搜索目录）")
     return "\n".join(lines) if lines else f"没有匹配 {pattern} 的文件"
 
 
@@ -147,8 +161,8 @@ def _backup(p: Path) -> Path:
     bak = Path(str(p) + ".bak")
     if bak.exists():
         # 已经有备份了：不能覆盖它，否则第二次出错就没得救了。
-        # 加时间戳另存一份。
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        # 加时间戳另存一份（带微秒：同一秒内连续覆盖两次也不会撞名）。
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         bak = Path(f"{p}.bak.{stamp}")
     shutil.copy2(p, bak)
     return bak

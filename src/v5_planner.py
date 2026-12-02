@@ -358,6 +358,8 @@ def execution_phase(
         # ═══ 出口 1：预算已经用完 ═══════════════════════════
         if budget.used >= budget.max_tokens:
             print("（会话预算已用完，不再调用模型。输入 /clear 重置，或 /resume 换个会话）")
+            # Web 页面靠这条日志知道「为什么停了」，否则只会看到阶段莫名其妙停住。
+            log("budget_exhausted", phase="executing", used=budget.used, max_tokens=budget.max_tokens)
             # 先存档再返回——这行是「断点恢复」能成立的原因
             save_session(store, goal, "executing", plan, messages, budget, log)
             return "executing"
@@ -442,6 +444,11 @@ def execution_phase(
         # ═══ 出口 4：模型只想说话 → 判断计划收没收口 ═════════
         print("助手> " + (text if text else f"（没有文本，stop={stop}）"))
         print("\n" + plan.render())
+        # 收尾汇报必须也进事件流：页面如果只看到「任务全绿」，
+        # 就不知道它最后说了什么、哪一步没成、为什么停。
+        # 终端输出保持原样，不影响 V5 的讲义。
+        if text.strip():
+            log("plan_text", phase="executing", chars=len(text), text=text[:2000])
 
         if stop == "max_tokens":
             # 被输出上限截断了。不说出来的话，页面看起来就像「它自己想停了」，

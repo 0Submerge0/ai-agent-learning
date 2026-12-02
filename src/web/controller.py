@@ -14,6 +14,7 @@ V5/V6 是一个 REPL：读一行、跑一轮、再读一行。
 """
 
 import threading
+import uuid
 from pathlib import Path
 
 from agent.budget import Budget
@@ -39,6 +40,10 @@ class Controller:
                  logs_dir: Path | None = None):
         self._lock = threading.RLock()
         self._root = Path(root) if root else DEFAULT_ROOT
+        # 每次启动一个新的实例标识。前端靠它发现「服务重启了」：
+        # 重启后 EventBus 的 seq 从 1 重新开始，页面若还拿着旧的 lastSeq，
+        # 会一直拉到空列表，看起来就是「页面卡住不动」。
+        self._instance = uuid.uuid4().hex
 
         self._bus = EventBus()
         self._ask = WebAsk(self._bus)
@@ -72,7 +77,11 @@ class Controller:
                 "running": self._running,
                 "can_resume": self._can_resume,
                 "awaiting_confirm": self._ask.is_waiting,
+                # 页面漏掉 pending 事件时（重启、事件被裁剪），
+                # 靠这份快照把确认卡补出来；否则输入框会锁死却看不到卡片。
+                "pending": self._ask.pending,
                 "seq": self._bus.last_seq(),
+                "instance": self._instance,
                 "root": str(self._root),
                 "budget": {
                     "used": self._budget.used,
@@ -87,6 +96,10 @@ class Controller:
         with self._lock:
             if self._running:
                 return False  # HTTP 层翻译成 409
+            # 有未收口的计划时不允许直接开新话题：
+            # 否则一个手滑就把「继续」的现场覆盖掉了（存档也会被新目标顶掉）。
+            if self._can_resume and self._plan is not None:
+                return False
             self._running = True
             self._can_resume = False
             self._goal = text
@@ -126,21 +139,23 @@ class Controller:
                 self._bus.emit("error", message=f"改计划失败：{exc}")
                 return False
             snap = self._plan_snapshot()
-            phase = self._phase
-
-        self._bus.emit("plan", **snap)
-        self._save(phase)
+            self._bus.emit("plan", **snap)
+            # 在锁内用当前阶段存档：先把 phase 读出来再存，
+            # 中间可能被 turn 线程改成 done，存回去就成了倒退回 executing。
+            self._save(self._phase)
         return True
 
     def resume(self) -> bool:
         """从存档继续。永远要人点一下才走——不自动开始写盘。"""
         with self._lock:
-            if self._running or self._plan is None:
+            # can_resume 是唯一的通行证：计划被拒绝 / 已经完成 / 出错的现场
+            # 都不该因为一个 POST 就直接跑起来。尤其是 rejected——
+            # 那是一份用户明确拒绝过的计划。
+            if self._running or self._plan is None or not self._can_resume:
                 return False
             self._running = True
             self._can_resume = False
             need_approval = self._phase == "awaiting_approval"
-            self._messages = self._load_messages()
 
         threading.Thread(target=self._continue, args=(need_approval,), daemon=True).start()
         return True
@@ -164,6 +179,9 @@ class Controller:
             self._can_resume = False
             self._budget = Budget()
             self._store = SessionStore(sessions_dir=self._sessions_dir) if self._sessions_dir else SessionStore()
+            # 立刻落一份空存档：否则重启后 latest() 还是旧会话，
+            # 点了「新建」又会被旧计划顶回来。
+            self._save("idle")
         self._bus.emit("phase", phase="idle")
         return True
 
@@ -184,7 +202,10 @@ class Controller:
             self._save("awaiting_approval")
 
             # 第一道闸门：计划本身
-            if not approve_plan(plan, ask=self._ask):
+            approved = approve_plan(plan, ask=self._ask)
+            # 文件日志要留下「批没批」，Web 版的事件流也靠它刷新计划面板。
+            self._log.log("plan_approved" if approved else "plan_rejected", phase="awaiting_approval")
+            if not approved:
                 self._bus.emit("message", role="assistant",
                                text="（计划未批准，已放弃；磁盘没有任何变化）")
                 self._set_phase("rejected")
@@ -202,7 +223,9 @@ class Controller:
             if need_approval:
                 with self._lock:
                     plan = self._plan
-                if plan is None or not approve_plan(plan, ask=self._ask):
+                approved = plan is not None and approve_plan(plan, ask=self._ask)
+                self._log.log("plan_approved" if approved else "plan_rejected", phase="awaiting_approval")
+                if not approved:
                     self._set_phase("rejected")
                     self._save("rejected")
                     return
@@ -228,7 +251,8 @@ class Controller:
         # 否则界面会停在「执行中」，但后台其实已经停了，用户没有出路。
         if phase == "executing":
             with self._lock:
-                self._can_resume = True
+                # 预算见底时不给「继续」：点了也只会立刻再停一次，成死循环。
+                self._can_resume = self._budget.used < self._budget.max_tokens
         self._set_phase(phase)
         self._save(phase)
 
@@ -241,6 +265,13 @@ class Controller:
     def _report(self, exc: Exception) -> None:
         # 先把阶段落到 error，再报错：这样前端刷新一次也不会一直显示「规划中」。
         self._set_phase("error")
+        with self._lock:
+            # 执行中出错时计划还在，给一个「继续」入口（重新调模型，不会自动写盘）；
+            # 预算见底时不给，否则就是反复撞同一堵墙。
+            self._can_resume = self._plan is not None and self._budget.used < self._budget.max_tokens
+        # 出错也要存档：不然重启后 latest() 还是上一份 executing，
+        # 页面看起来像「什么都没发生」，实际错误原因已经丢了。
+        self._save("error")
         # 这里不能把 key 打出来：ModelError 的信息里已经做过打码，
         # 但其他异常仍可能是任意文本，所以只取类型 + 内容。
         self._bus.emit("error", message=f"{type(exc).__name__}: {exc}")
@@ -276,13 +307,6 @@ class Controller:
         except Exception as exc:
             self._bus.emit("error", message=f"存档失败：{exc}")
 
-    def _load_messages(self) -> list:
-        try:
-            data = SessionStore.load(self._store.path)
-            return data.get("messages") or []
-        except Exception:
-            return []
-
     def _restore(self) -> None:
         """启动时读最近一次存档。只恢复现场，不自动续跑。"""
         latest = SessionStore.latest(self._sessions_dir) if self._sessions_dir else SessionStore.latest()
@@ -290,30 +314,58 @@ class Controller:
             return
         try:
             data = SessionStore.load(latest)
+            if not isinstance(data, dict):
+                raise ValueError("存档顶层不是对象")
         except Exception as exc:
             self._bus.emit("error", message=f"存档读取失败：{exc}")
             return
 
-        self._store.adopt(latest)
-        with self._lock:
-            self._goal = data.get("goal") or ""
-            self._phase = data.get("phase") or "idle"
-            self._messages = data.get("messages") or []
-            plan_data = data.get("plan")
-            if plan_data:
-                self._plan = Plan.from_dict(plan_data)
-            try:
-                self._budget.restore(data.get("budget") or {})
-            except Exception:
-                pass
+        # 存档可能是旧版本写的、也可能被手工改坏。
+        # 这一段失败不能把服务带崩——大不了按空会话启动，总比打不开页面好。
+        try:
+            plan = Plan.from_dict(data["plan"]) if data.get("plan") else None
+            messages = data.get("messages")
+            if not isinstance(messages, list):
+                messages = []
+            phase = str(data.get("phase") or "idle")
+            if phase not in PHASES:
+                phase = "idle"
 
-        self._emit_history(self._messages)
-        if self._plan is not None:
-            self._bus.emit("plan", **self._plan_snapshot())
-        self._bus.emit("phase", phase=self._phase)
+            with self._lock:
+                self._store.adopt(latest)
+                self._goal = str(data.get("goal") or "")
+                self._phase = phase
+                self._messages = messages
+                self._plan = plan
+                try:
+                    self._budget.restore(data.get("budget") or {})
+                except Exception:
+                    pass
 
-        # 只有「执行中」才值得提示继续；另外两种（待批准）靠 resume() 重发确认卡片。
-        self._can_resume = self._phase in ("executing", "awaiting_approval") and self._plan is not None
+            self._emit_history(self._messages)
+            if self._plan is not None:
+                self._bus.emit("plan", **self._plan_snapshot())
+            self._bus.emit("phase", phase=self._phase)
+
+            # 「执行中 / 待批准 / 出错」才值得提示继续。
+            with self._lock:
+                self._can_resume = (
+                    self._phase in ("executing", "awaiting_approval", "error")
+                    and self._plan is not None
+                    and self._budget.used < self._budget.max_tokens
+                )
+        except Exception as exc:
+            with self._lock:
+                self._goal = ""
+                self._phase = "idle"
+                self._messages = []
+                self._plan = None
+                self._can_resume = False
+            self._bus.emit(
+                "error",
+                message=f"存档内容损坏，已按空会话启动：{type(exc).__name__}: {exc}",
+            )
+            self._bus.emit("phase", phase="idle")
 
     def _emit_history(self, messages: list) -> None:
         """把存档里的历史还原成消息事件，避免刷新后页面空白。"""

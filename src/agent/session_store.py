@@ -33,6 +33,9 @@
 """
 
 import json
+import os
+import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -47,6 +50,10 @@ class SessionStore:
     构造函数只是算了个路径，并没有创建文件。
     所以「打开程序看了一眼就退出」不会留下一堆空存档。
     """
+
+    # 所有实例共用一把锁：Web 版里 HTTP 线程和 turn 线程会同时存档，
+    # 两个线程各写各的 .tmp 再互相 replace，可能把较新的快照覆盖掉。
+    _LOCK = threading.Lock()
 
     def __init__(self, session_id: str | None = None, sessions_dir: Path = SESSIONS_DIR):
         self.dir = Path(sessions_dir)
@@ -94,14 +101,16 @@ class SessionStore:
         # indent=2 是为了人也能读（调试时直接打开看）
         # ensure_ascii=False 让中文正常显示，不转成 \uXXXX
         # default=str 兜住 Path 之类不能序列化的对象
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, default=str),
-            encoding="utf-8",
-        )
-        # replace 在同一分区上是原子操作：
-        # 要么还是旧文件，要么已经是完整的新文件，不存在中间态。
-        tmp.replace(self.path)
+        #
+        # tmp 名带随机后缀：两个线程同时存档时，如果共用一个 .tmp，
+        # 后写的会把先写的半成品替换走，最后落盘的可能是一个混着两份内容的文件。
+        body = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        with SessionStore._LOCK:
+            tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex[:8]}.tmp")
+            tmp.write_text(body, encoding="utf-8")
+            # replace 在同一分区上是原子操作：
+            # 要么还是旧文件，要么已经是完整的新文件，不存在中间态。
+            os.replace(tmp, self.path)
 
     @staticmethod
     def latest(sessions_dir: Path = SESSIONS_DIR) -> Path | None:

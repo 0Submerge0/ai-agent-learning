@@ -6,16 +6,16 @@
 跑法：uv run python -m unittest tests.test_tools_v4 -v
 """
 
-import tempfile
 import unittest
 from pathlib import Path
 
-from agent.tools_v4 import write_file
+from agent.tools_v4 import search_files, write_file
+from tests import temp_dir
 
 
 class TestBackup(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp(dir="D:/"))
+        self.dir = temp_dir("tools_v4")
 
     def test_backup_created(self):
         f = self.dir / "a.txt"
@@ -40,6 +40,20 @@ class TestBackup(unittest.TestCase):
         f = self.dir / "c.txt"
         write_file(str(f), "hello")
         self.assertFalse((self.dir / "c.txt.bak").exists())
+
+
+class TestSearch(unittest.TestCase):
+    def test_path_is_required(self):
+        """不传 path 就拒绝：默认整盘 rglob 会把一轮拖死。"""
+        with self.assertRaises(ValueError):
+            search_files("*.txt")
+
+    def test_search_stays_under_path(self):
+        root = temp_dir("search")
+        (root / "sub").mkdir(exist_ok=True)
+        (root / "sub" / "hit.txt").write_text("x", encoding="utf-8")
+        out = search_files("*.txt", str(root))
+        self.assertIn("hit.txt", out)
 
 
 if __name__ == "__main__":

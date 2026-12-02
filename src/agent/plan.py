@@ -45,11 +45,32 @@ V5 把计划变成一个**对象**：
 ════════════════════════════════════════════════════════════
 """
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 
 # 状态闭集。改这个元组 = 改状态机，所有校验都依赖它。
 STATUSES = ("pending", "in_progress", "done", "failed", "skipped")
+
+
+def _locked(method):
+    """给方法套上 Plan 自己的锁。
+
+    【为什么计划要自带锁】
+    Web 版里有两个线程同时碰同一个 Plan：
+      - turn 线程：模型通过 update_task 改状态、每轮 render 进提示词
+      - HTTP 线程：你在右栏点「跳过 / 重试」，直接改状态
+    没有锁的话，可能一边在 remove() 重新编号、一边在 render() 遍历，
+    轻则快照错乱，重则抛异常把 turn 打断。
+    锁放在 Plan 里而不是 Controller 里，是因为所有改动最终都经过这几个方法。
+    """
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    wrapper.__name__ = method.__name__
+    wrapper.__doc__ = method.__doc__
+    return wrapper
 
 # 上限 12。为什么要有上限？
 # 计划越长，模型越容易漏掉中间的任务，提示词也越贵。
@@ -91,6 +112,8 @@ class Plan:
     tasks: list[Task] = field(default_factory=list)
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
+    # 线程锁不参与比较、打印、序列化（to_dict 里不出现）
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def touch(self) -> None:
         """更新 updated_at。任何改动之后都要调用。"""
@@ -100,6 +123,7 @@ class Plan:
     # 模型能调的两个方法
     # ══════════════════════════════════════════════════════════
 
+    @_locked
     def set_tasks(self, titles: list[str]) -> None:
         """用一组任务标题重建计划。模型通过 create_plan 调用。
 
@@ -128,6 +152,7 @@ class Plan:
         self.tasks = [Task(id=i + 1, title=t) for i, t in enumerate(clean)]
         self.touch()
 
+    @_locked
     def update(self, task_id: int, status: str, note: str = "") -> Task:
         """更新一个任务的状态。模型通过 update_task 调用。
 
@@ -153,12 +178,14 @@ class Plan:
     # ══════════════════════════════════════════════════════════
 
     @property
+    @_locked
     def done_count(self) -> int:
         # 注意：skipped 也算「完成」。
         # 这是 V5 就定下的规则，V6 的 /skip 正是利用它来推进进度。
         return sum(1 for t in self.tasks if t.status in ("done", "skipped"))
 
     @property
+    @_locked
     def is_complete(self) -> bool:
         """全部 done 或 skipped 才算完成——failed 不算。
 
@@ -168,10 +195,12 @@ class Plan:
         """
         return bool(self.tasks) and all(t.status in ("done", "skipped") for t in self.tasks)
 
+    @_locked
     def progress_text(self) -> str:
         """「3/7 完成」这样的一行。"""
         return f"{self.done_count}/{len(self.tasks)} 完成"
 
+    @_locked
     def render(self) -> str:
         """拍成给人看（也给模型看）的文本。
 
@@ -197,6 +226,7 @@ class Plan:
     # 详见 docs/notes/v6.md §2.2。
     # ══════════════════════════════════════════════════════════
 
+    @_locked
     def find(self, task_id: int) -> Task:
         """按编号找任务，找不到就抛带总数的错——错误信息是给用户/模型看的。
 
@@ -209,6 +239,7 @@ class Plan:
             raise ValueError(f"没有编号为 {task_id} 的任务（共 {len(self.tasks)} 个）")
         return task
 
+    @_locked
     def counts(self) -> dict[str, int]:
         """按状态计数，用于收口时打「6 done / 1 failed」而不是笼统的「还有 1 个」。
 
@@ -220,11 +251,13 @@ class Plan:
             result[t.status] = result.get(t.status, 0) + 1
         return result
 
+    @_locked
     def summary(self) -> str:
         """「4 pending / 2 done / 1 skipped」这样的一行。只列非零项。"""
         c = self.counts()
         return " / ".join(f"{n} {s}" for s, n in c.items() if n)
 
+    @_locked
     def skip(self, task_id: int) -> Task:
         """人工跳过。已完成的跳过没有意义，直接报错。"""
         task = self.find(task_id)
@@ -237,6 +270,7 @@ class Plan:
         self.touch()
         return task
 
+    @_locked
     def retry(self, task_id: int) -> Task:
         """人工重试：把任务打回 pending，并清掉上一次的失败备注。
 
@@ -250,6 +284,7 @@ class Plan:
         self.touch()
         return task
 
+    @_locked
     def rename(self, task_id: int, title: str) -> Task:
         """改任务描述，不动状态。"""
         task = self.find(task_id)
@@ -260,6 +295,7 @@ class Plan:
         self.touch()
         return task
 
+    @_locked
     def add(self, title: str) -> Task:
         """末尾追加一个任务。新编号 = 当前最大编号 + 1。"""
         title = (title or "").strip()
@@ -275,6 +311,7 @@ class Plan:
         self.touch()
         return task
 
+    @_locked
     def remove(self, task_id: int) -> Task:
         """删除任务并重新编号 1..N。
 
@@ -297,6 +334,7 @@ class Plan:
     # 序列化：存档 / 读档
     # ══════════════════════════════════════════════════════════
 
+    @_locked
     def to_dict(self) -> dict:
         """变成能写进 JSON 的普通 dict。
 

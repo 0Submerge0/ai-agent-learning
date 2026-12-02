@@ -89,9 +89,49 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
                 return {}
             return data if isinstance(data, dict) else {}
 
+        # ── 本机校验 ──────────────────────────────────────
+        # 浏览器里随便一个网页都能向 127.0.0.1:8765 发 POST（简单请求不触发预检），
+        # 而我们的接口能改 D:/E:。所以必须自己把门：
+        #   1. Host 必须是本机（挡 DNS rebinding）
+        #   2. 带 Origin 的请求必须是同源（挡跨站表单/fetch）
+        #   3. POST 必须是 application/json（跨站表单发不出这个类型，会先触发预检）
+        # 脚本/curl 没有 Origin，照常可用——它们本来就能直接读本地文件，不算额外风险。
+
+        ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+        def _hostname(self, value: str) -> str:
+            value = (value or "").strip().lower()
+            if value.startswith("["):  # [::1]:8765
+                return value[1:value.find("]")] if "]" in value else value
+            if ":" in value:
+                return value.rsplit(":", 1)[0]
+            return value
+
+        def _guard(self, is_post: bool) -> bool:
+            host = self._hostname(self.headers.get("Host") or "")
+            if host not in self.ALLOWED_HOSTS:
+                self._error(403, "只接受本机访问（Host 不匹配）")
+                return False
+
+            origin = self.headers.get("Origin")
+            if origin:
+                origin_host = self._hostname(urlparse(origin).hostname or "")
+                if origin_host not in self.ALLOWED_HOSTS:
+                    self._error(403, "跨站请求被拒绝")
+                    return False
+
+            if is_post:
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if not ctype.startswith("application/json"):
+                    self._error(415, "请求体必须是 application/json")
+                    return False
+            return True
+
         # ── GET ───────────────────────────────────────────
 
         def do_GET(self):
+            if not self._guard(is_post=False):
+                return
             parsed = urlparse(self.path)
             route = parsed.path
 
@@ -140,6 +180,8 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
         # ── POST ──────────────────────────────────────────
 
         def do_POST(self):
+            if not self._guard(is_post=True):
+                return
             route = urlparse(self.path).path
             data = self._read_json()
 
@@ -149,7 +191,10 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
                     self._error(400, "内容不能为空")
                     return
                 if not controller.send(text):
-                    self._error(409, "上一轮还在跑，等它结束再发")
+                    self._error(
+                        409,
+                        "现在不能发：上一轮还在跑，或还有没做完的计划（先点「继续」，或点「新建」再发）",
+                    )
                     return
                 self._json(200, {"ok": True})
                 return
@@ -168,8 +213,12 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
                 return
 
             if route == "/api/plan":
+                action = str(data.get("action") or "")
+                if action not in ("skip", "retry", "add", "rm", "edit"):
+                    self._error(400, "action 只能是 skip / retry / add / rm / edit")
+                    return
                 ok = controller.plan_action(
-                    str(data.get("action") or ""),
+                    action,
                     task_id=data.get("task_id"),
                     title=str(data.get("title") or ""),
                 )
@@ -181,7 +230,7 @@ def make_server(controller: Controller, port: int = 8765, static_dir: Path | Non
 
             if route == "/api/resume":
                 if not controller.resume():
-                    self._error(409, "没有可继续的存档")
+                    self._error(409, "现在没有可继续的状态（被拒绝或已完成的计划不会被执行）")
                     return
                 self._json(200, {"ok": True})
                 return
@@ -213,13 +262,28 @@ def _content_type(path: Path) -> str:
 
 
 def main() -> None:
-    port = int(os.environ.get("PORT", "8765"))
+    raw_port = os.environ.get("PORT", "8765")
+    try:
+        port = int(raw_port)
+        if not (0 < port < 65536):
+            raise ValueError
+    except ValueError:
+        print(f"PORT 必须是 1-65535 的整数，收到：{raw_port!r}")
+        return
+
     if not os.environ.get("ARK_API_KEY"):
         # 这里只提示，不退出：页面还能打开，/api/config 会告诉前端缺 key。
         print("提示：环境变量 ARK_API_KEY 没设置，对话会失败（页面会显示原因）。")
 
     controller = Controller()
-    server = make_server(controller, port=port)
+    try:
+        server = make_server(controller, port=port)
+    except OSError as exc:
+        controller.close()
+        print(f"端口 {port} 启动失败：{exc}")
+        print('换一个端口再试：$env:PORT = "8766"')
+        return
+
     print(f"本地 Agent 已启动： http://127.0.0.1:{port}")
     print("可写范围：D:\\ 与 E:\\（C:\\ 会被拒绝）。按 Ctrl+C 停止。")
     try:

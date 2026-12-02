@@ -41,6 +41,7 @@ class WebAsk:
         self._event: threading.Event | None = None
         self._decision: str | None = None
         self._rid: str | None = None
+        self._pending: dict | None = None
 
     def __call__(self, prompt: str) -> str:
         """签名必须和 input 一致：收一个字符串，返回一个字符串。"""
@@ -53,6 +54,8 @@ class WebAsk:
             self._rid = rid
             self._event = threading.Event()
             self._decision = None
+            # 存一份完整内容：页面漏掉 pending 事件时，靠 /api/state 补卡片。
+            self._pending = {"id": rid, "kind": kind, "title": title, "body": prompt}
 
         self._bus.emit("pending", id=rid, kind=kind, title=title, body=prompt)
 
@@ -63,6 +66,7 @@ class WebAsk:
             self._rid = None
             self._event = None
             self._decision = None
+            self._pending = None
 
         self._bus.emit("pending_clear", id=rid, decision=decision)
         return "y" if decision == "yes" else "n"
@@ -80,6 +84,12 @@ class WebAsk:
     def is_waiting(self) -> bool:
         with self._lock:
             return self._event is not None
+
+    @property
+    def pending(self) -> dict | None:
+        """当前等待中的确认卡（给 /api/state 用）。没有就返回 None。"""
+        with self._lock:
+            return dict(self._pending) if self._pending else None
 
 
 class WebLog:
@@ -135,6 +145,26 @@ class WebLog:
 
         elif event in ("budget_warning", "budget_exhausted"):
             self._bus.emit("budget", used=f.get("used"), max=f.get("max_tokens"))
+            if event == "budget_exhausted":
+                # 只更新预算条不够：用户看到阶段停了却不知道原因。
+                self._bus.emit(
+                    "message",
+                    role="assistant",
+                    text="（会话预算已用完，本轮停止。点右上角「新建」开始新会话；"
+                         "要跑更长任务就调大 MAX_SESSION_TOKENS 再启动。）",
+                )
+
+        elif event == "planning_give_up":
+            self._bus.emit(
+                "message",
+                role="assistant",
+                text=f"（规划阶段转了 {f.get('limit')} 轮仍没有交出计划，先停下。"
+                     f"可以把目标说得更具体一点再发一次。）",
+            )
+
+        elif event == "session_save_error":
+            # 存档是恢复的唯一依据，写失败必须让用户看见，不能只在终端打一行。
+            self._bus.emit("error", message=f"存档失败：{f.get('error')}")
 
         elif event in ("soft_landing", "max_iterations"):
             self._bus.emit("message", role="assistant", text="（已到本轮上限，先停在这里）")
@@ -146,6 +176,6 @@ class WebLog:
                 "message",
                 role="assistant",
                 text=f"（模型输出被截断：单次上限 {f.get('limit')} tokens。"
-                     f"这一轮先停在这里，可以点「继续」；"
+                     f"如果任务还没做完，可以点「继续」；"
                      f"想一次说更多就调大 ARK_MAX_TOKENS 再启动。）",
             )

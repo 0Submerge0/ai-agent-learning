@@ -58,6 +58,21 @@ class TestWebAsk(unittest.TestCase):
         self.assertLess(time.time() - started, 2)
         self.assertEqual(bus.since(0)[-1]["decision"], "timeout")
 
+    def test_pending_snapshot_for_state(self):
+        """页面漏掉 pending 事件时，/api/state 要能把卡片内容补出来。"""
+        bus = EventBus()
+        ask = WebAsk(bus, timeout=5)
+        t = threading.Thread(target=lambda: ask("D:/x\n执行? (y/N) "))
+        t.start()
+        ev = wait_for(bus, "pending")
+        snap = ask.pending
+        self.assertEqual(snap["id"], ev["id"])
+        self.assertEqual(snap["kind"], "write")
+        self.assertIn("D:/x", snap["body"])
+        ask.resolve(ev["id"], "no")
+        t.join(3)
+        self.assertIsNone(ask.pending)
+
     def test_resolve_unknown_id_returns_false(self):
         bus = EventBus()
         ask = WebAsk(bus, timeout=1)
@@ -98,6 +113,30 @@ class TestWebLog(unittest.TestCase):
         ev = bus.since(0)[0]
         self.assertEqual(ev["type"], "plan")
         self.assertEqual(ev["tasks"][0]["title"], "x")
+
+    def test_budget_exhausted_explains_itself(self):
+        bus = EventBus()
+        log = WebLog(bus)
+        log.log("budget_exhausted", used=100, max_tokens=100)
+        types = [e["type"] for e in bus.since(0)]
+        self.assertEqual(types, ["budget", "message"])
+        self.assertIn("预算已用完", bus.since(0)[1]["text"])
+
+    def test_planning_give_up_is_visible(self):
+        bus = EventBus()
+        log = WebLog(bus)
+        log.log("planning_give_up", limit=6)
+        ev = bus.since(0)[0]
+        self.assertEqual(ev["type"], "message")
+        self.assertIn("6", ev["text"])
+
+    def test_save_error_is_visible(self):
+        bus = EventBus()
+        log = WebLog(bus)
+        log.log("session_save_error", error="磁盘满")
+        ev = bus.since(0)[0]
+        self.assertEqual(ev["type"], "error")
+        self.assertIn("磁盘满", ev["message"])
 
 
 if __name__ == "__main__":

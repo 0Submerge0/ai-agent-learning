@@ -7,21 +7,23 @@
 跑法：uv run python -m unittest tests.test_controller -v
 """
 
-import tempfile
+import json
 import time
 import unittest
 from pathlib import Path
 
 import web.controller as ctrl_mod
 from agent.budget import Budget
+from agent.client import ModelError
 from agent.plan import Plan
 from agent.session_store import SessionStore
+from tests import temp_dir
 from web.controller import Controller
 
 
 def _tmpdir() -> Path:
-    """在 D: 下开一个临时目录（sandbox 只允许 D:/E:）。"""
-    return Path(tempfile.mkdtemp(dir="D:/"))
+    """所有测试目录集中在 D:/_agent_test_tmp（sandbox 只允许 D:/E:）。"""
+    return temp_dir("controller")
 
 
 def _wait_idle(controller, timeout=3.0) -> None:
@@ -166,7 +168,7 @@ class TestErrorPhase(unittest.TestCase):
         orig = ctrl_mod.planning_phase
 
         def boom(goal, budget, log):
-            raise ctrl_mod.ModelError("请求失败：HTTP 400 测试")
+            raise ModelError("请求失败：HTTP 400 测试")
 
         ctrl_mod.planning_phase = boom
         try:
@@ -221,6 +223,103 @@ class TestSoftStop(unittest.TestCase):
             ctrl_mod.planning_phase, ctrl_mod.approve_plan, ctrl_mod.execution_phase = orig
 
         self.assertFalse(c.state()["can_resume"])
+
+
+class TestResumeGate(unittest.TestCase):
+    """resume() 的闸门：被拒绝 / 已完成的计划不能因为一个 POST 就跑起来。"""
+
+    def _seed(self, tmp: Path, phase: str) -> Controller:
+        plan = Plan(goal="整理照片")
+        plan.set_tasks(["列出目录", "移动文件"])
+        store = SessionStore(session_id="20261125-140000", sessions_dir=tmp / "sessions")
+        store.save(
+            goal="整理照片",
+            phase=phase,
+            plan=plan,
+            messages=[{"role": "user", "content": "整理照片"}],
+            budget=Budget(),
+        )
+        return Controller(sessions_dir=tmp / "sessions", logs_dir=tmp / "logs")
+
+    def test_rejected_plan_cannot_resume(self):
+        tmp = _tmpdir()
+        c = self._seed(tmp, "rejected")
+        called = []
+        orig = ctrl_mod.execution_phase
+        ctrl_mod.execution_phase = lambda *a, **k: called.append(1) or "done"
+        try:
+            self.assertFalse(c.resume(), "被拒绝的计划不允许执行")
+        finally:
+            ctrl_mod.execution_phase = orig
+
+        self.assertFalse(called, "execution_phase 一次都不该被调用")
+        self.assertEqual(c.state()["phase"], "rejected")
+        self.assertFalse(c.state()["running"])
+
+    def test_done_plan_cannot_resume(self):
+        tmp = _tmpdir()
+        c = self._seed(tmp, "done")
+        self.assertFalse(c.resume())
+
+    def test_awaiting_approval_rejection_stops(self):
+        tmp = _tmpdir()
+        c = self._seed(tmp, "awaiting_approval")
+        called = []
+        orig = (ctrl_mod.approve_plan, ctrl_mod.execution_phase)
+        ctrl_mod.approve_plan = lambda p, ask=None: False
+        ctrl_mod.execution_phase = lambda *a, **k: called.append(1) or "done"
+        try:
+            self.assertTrue(c.resume())
+            _wait_idle(c)
+        finally:
+            ctrl_mod.approve_plan, ctrl_mod.execution_phase = orig
+
+        self.assertFalse(called)
+        self.assertEqual(c.state()["phase"], "rejected")
+
+    def test_executing_resume_runs(self):
+        tmp = _tmpdir()
+        c = self._seed(tmp, "executing")
+        orig = ctrl_mod.execution_phase
+        ctrl_mod.execution_phase = lambda *a, **k: "done"
+        try:
+            self.assertTrue(c.resume())
+            _wait_idle(c)
+        finally:
+            ctrl_mod.execution_phase = orig
+
+        self.assertEqual(c.state()["phase"], "done")
+
+    def test_send_blocked_while_unfinished(self):
+        """有未收口计划时，直接发新消息会把恢复点冲掉——应当拒绝。"""
+        tmp = _tmpdir()
+        c = self._seed(tmp, "executing")
+        self.assertFalse(c.send("换个任务"))
+
+
+class TestCorruptSession(unittest.TestCase):
+    def test_corrupt_plan_falls_back_to_idle(self):
+        """存档形状不对时服务必须能起来，不能整个进程崩掉。"""
+        tmp = _tmpdir()
+        sessions = tmp / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        bad = sessions / "session-20261125-150000.json"
+        bad.write_text(
+            json.dumps({
+                "goal": "x",
+                "phase": "executing",
+                "plan": {"tasks": {"not": "a list"}},
+                "messages": [],
+                "budget": {},
+            }),
+            encoding="utf-8",
+        )
+
+        c = Controller(sessions_dir=sessions, logs_dir=tmp / "logs")
+        st = c.state()
+        self.assertEqual(st["phase"], "idle")
+        self.assertFalse(st["running"])
+        self.assertTrue(any(e["type"] == "error" for e in c.events(0)))
 
 
 if __name__ == "__main__":

@@ -4,19 +4,19 @@
 """
 
 import json
-import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+from tests import temp_dir
 from web.controller import Controller
 from web.server import make_server
 
 
 def _tmpdir() -> Path:
-    return Path(tempfile.mkdtemp(dir="D:/"))
+    return temp_dir("server")
 
 
 class TestServer(unittest.TestCase):
@@ -43,12 +43,12 @@ class TestServer(unittest.TestCase):
         with urllib.request.urlopen(url, timeout=5) as resp:
             return resp.status, resp.read().decode("utf-8")
 
-    def _post(self, path, payload):
+    def _post(self, path, payload, headers=None):
         url = f"http://127.0.0.1:{self.port}{path}"
         data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=data, headers={"Content-Type": "application/json"}
-        )
+        base = {"Content-Type": "application/json"}
+        base.update(headers or {})
+        req = urllib.request.Request(url, data=data, headers=base)
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -61,7 +61,11 @@ class TestServer(unittest.TestCase):
     def test_state(self):
         status, body = self._get("/api/state")
         self.assertEqual(status, 200)
-        self.assertIn("phase", json.loads(body))
+        data = json.loads(body)
+        self.assertIn("phase", data)
+        # 前端靠 instance 发现服务重启（重启后 seq 会从 1 重新开始）
+        self.assertTrue(data["instance"])
+        self.assertIn("pending", data)
 
     def test_events(self):
         self.controller._bus.emit("message", role="user", text="hi")
@@ -110,6 +114,33 @@ class TestServer(unittest.TestCase):
         status, data = self._post("/api/plan", {"action": "skip", "task_id": 1})
         self.assertEqual(status, 409)
         self.assertFalse(data["ok"])
+
+    def test_unknown_plan_action_is_400(self):
+        status, data = self._post("/api/plan", {"action": "drop_all", "task_id": 1})
+        self.assertEqual(status, 400)
+        self.assertIn("error", data)
+
+    def test_cross_origin_post_rejected(self):
+        status, data = self._post(
+            "/api/reset", {}, headers={"Origin": "http://evil.example"}
+        )
+        self.assertEqual(status, 403)
+        self.assertFalse(data["ok"])
+
+    def test_non_json_post_rejected(self):
+        # 跨站表单发不出 application/json；只收 JSON 等于挡住了简单请求。
+        status, data = self._post(
+            "/api/reset", {}, headers={"Content-Type": "text/plain"}
+        )
+        self.assertEqual(status, 415)
+
+    def test_foreign_host_rejected(self):
+        # DNS rebinding：Host 不是本机就拒绝，哪怕 TCP 连的是 127.0.0.1。
+        url = f"http://127.0.0.1:{self.port}/api/state"
+        req = urllib.request.Request(url, headers={"Host": "evil.example"})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
 
     def test_config_never_leaks_key(self):
         status, body = self._get("/api/config")
