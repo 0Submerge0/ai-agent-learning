@@ -149,7 +149,7 @@ search_files → 同上（收到：C:/Windows）
 ## 聊天模式验收（2026-12-02）
 
 > 验收对象：`docs/superpowers/specs/2026-12-02-chat-mode-design.md` §8 的 9 条。
-> 环境：Windows / Python 3.14.4 / `deepseek-v4-1-flash-260910`；单元测试 93 项全绿。
+> 环境：Windows / Python 3.14.4 / `deepseek-v4-1-flash-260910`；单元测试 96 项全绿。
 > 方法：页面 + HTTP 接口驱动；真实模型调用。
 
 | # | 验收项 | 结果 | 证据 |
@@ -162,9 +162,12 @@ search_files → 同上（收到：C:/Windows）
 | 6 | 聊天中刷新页面 → 历史在、模式还是聊天 | ✅ | 重载后 `body.mode-chat`、聊天按钮高亮、历史消息由 `_emit_history` 回放 |
 | 7 | 聊天中杀进程重启 → 模式聊天、历史在、没有「继续」 | ✅ | 重启后 `mode=chat`、`phase=idle`、`can_resume=false`，两条历史消息带 `restored=true` 回放 |
 | 8 | 中文输入法选词回车不发送（回归） | ✅ | 合成 `isComposing=true` 的 Enter 后输入框内容仍在、`running=false`、没有新用户消息 |
-| 9 | 全量单元测试全绿 | ✅ | `uv run python -m unittest discover -t . -s tests` → 93 项 OK |
+| 9 | 全量单元测试全绿 | ✅ | `uv run python -m unittest discover -t . -s tests` → 96 项 OK |
 
 **真实冒烟**：`reset → mode=chat → message（问 src 下 .py 文件）`，模型连续调用 `list_dir` / `search_files` / `read_file` 后给出回答；事件流里只有 `message` / `tool_call` / `tool_result` / `phase` / `turn_end`，零 `pending`，`mode=chat`、`tasks=[]`、`phase=idle`。
 
 验收 4/5 用 `D:\_agent_chat_check` 作目标，计划被拒绝，磁盘未发生创建。
+
+
+**审查修复**（独立 reviewer 因额度不足未跑成，改自审）：预算刚好用完时不再吞掉最后一句答案；预算用完但计划未收口时也禁止切模式；轮次上限后再发消息不再产生连续 user 角色；「转成任务」不再把回放标签填进输入框。补 3 项单元测试，96 项全绿。
 

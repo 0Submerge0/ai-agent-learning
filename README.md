@@ -256,7 +256,7 @@ src/
     session_store.py  #   V5：会话原子存档（供 /resume）
     logger.py         #   JSONL 会话日志
     budget.py         #   token 预算（V5 加了 to_dict/restore）
-tests/                # unittest（93 项），tests/__init__.py 负责把 src/ 放进 sys.path
+tests/                # unittest（96 项），tests/__init__.py 负责把 src/ 放进 sys.path
 workspace/            # V3–V4 教学示例用的目录；沙箱本身已放开到 D:/E:
 logs/                 # 会话日志（已 gitignore）
 sessions/             # 会话存档，含对话内容（已 gitignore）
