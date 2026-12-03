@@ -156,6 +156,16 @@ class TestChatPhase(unittest.TestCase):
         chat_phase([{"role": "user", "content": "x"}], Budget(), _log_into(events))
         self.assertIn("output_truncated", [e["event"] for e in events])
 
+    def test_answer_is_logged_even_when_budget_runs_out(self):
+        # 这句话是用户真正要的答案。用量恰好在这轮超限，不能因为「预算用完」
+        # 就把它吞掉——页面会只看到一句「预算用完」，以为模型没回答。
+        chat_mod.call_model = lambda *a, **k: _resp([{"type": "text", "text": "最后一句"}])
+        budget = Budget(max_tokens=10)
+        events = []
+        self.assertEqual(chat_phase([{"role": "user", "content": "x"}], budget, _log_into(events)), "chat")
+        self.assertIn("chat_text", [e["event"] for e in events])
+        self.assertIn("budget_exhausted", [e["event"] for e in events])
+
 
 if __name__ == "__main__":
     unittest.main()

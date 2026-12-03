@@ -129,25 +129,28 @@ def chat_phase(messages: list, budget: Budget, log, max_iterations: int = CHAT_M
         # 3. 原样回填 assistant 的回复（含 thinking / tool_use 块）。
         messages.append({"role": "assistant", "content": data["content"]})
 
-        # 4. 记账。用尽时 apply_budget 会补一条「工具未执行」，保持历史合法。
-        status, _ = apply_budget(data, budget, messages, log, "chatting")
-        if status == "exhausted":
-            return "chat"
-
+        # 4. 先把话说出来，再记账。
+        #    顺序很重要：如果记账后发现预算刚好用完，这一句很可能就是用户要的
+        #    答案；先 return 再 log 会让页面只看到「预算用完」，把答案吞掉。
         stop = data.get("stop_reason")
         text = extract_text(data)
         if text.strip():
             print("助手> " + text)
             log("chat_text", phase="chatting", chars=len(text), text=text[:2000])
 
-        # 5. 它只是在说话 → 这一轮结束了。
+        # 5. 记账。用尽时 apply_budget 会补一条「工具未执行」，保持历史合法。
+        status, _ = apply_budget(data, budget, messages, log, "chatting")
+        if status == "exhausted":
+            return "chat"
+
+        # 6. 它只是在说话 → 这一轮结束了。
         if stop != "tool_use":
             if stop == "max_tokens":
                 # 被输出上限截断。不说出来的话，页面看起来像「它自己想停了」。
                 log("output_truncated", phase="chatting", limit=MAX_TOKENS)
             return "chat"
 
-        # 6. 它要看文件 → 逐个执行，按原顺序回填。
+        # 7. 它要看文件 → 逐个执行，按原顺序回填。
         #    顺序很重要：tool_result 必须和 tool_use 一一对应，
         #    少一条或顺序乱了，下一次请求会被服务端拒绝。
         results = []
@@ -171,6 +174,6 @@ def chat_phase(messages: list, budget: Budget, log, max_iterations: int = CHAT_M
             results.append({"type": "tool_result", "tool_use_id": block["id"], "content": output})
         messages.append({"role": "user", "content": results})
 
-    # 7. 4 轮还在翻文件：停下，让用户决定要不要继续问。
+    # 8. 4 轮还在翻文件：停下，让用户决定要不要继续问。
     log("chat_limit", phase="chatting", limit=max_iterations)
     return "chat_limit"

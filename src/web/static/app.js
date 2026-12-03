@@ -547,7 +547,14 @@ document.querySelectorAll("#modeswitch .mode").forEach((btn) => {
 el("btn-promote").addEventListener("click", async () => {
   const users = stream.querySelectorAll(".msg.user");
   const last = users[users.length - 1];
-  const text = last ? last.textContent.trim() : "";
+  // 重启后回放的消息带「上次的记录」标签；复制一份去掉标签再取文字，
+  // 否则标签文字会被一起塞进输入框。
+  let text = "";
+  if (last) {
+    const copy = last.cloneNode(true);
+    copy.querySelectorAll(".tag").forEach((n) => n.remove());
+    text = copy.textContent.trim();
+  }
   await switchMode("task");
   if (mode !== "task") return;   // 切失败了（有未收口的计划），别改输入框
   if (text) {

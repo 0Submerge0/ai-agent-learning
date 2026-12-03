@@ -379,7 +379,13 @@ class TestChatMode(unittest.TestCase):
         c = self._new(_tmpdir())
         c.set_mode("chat")
         orig = ctrl_mod.chat_phase
-        ctrl_mod.chat_phase = lambda *a, **k: "chat"
+
+        def fake(messages, budget, log, max_iterations=None):
+            # 模拟真实流程：每轮聊天都会回一句 assistant，下一句用户消息才不会并进来。
+            messages.append({"role": "assistant", "content": "好"})
+            return "chat"
+
+        ctrl_mod.chat_phase = fake
         try:
             c.send("第一句")
             _wait_idle(c)
@@ -392,6 +398,35 @@ class TestChatMode(unittest.TestCase):
         self.assertIn("第一句", texts)
         self.assertIn("第二句", texts)
 
+    def test_send_after_tool_result_keeps_roles_alternating(self):
+        # 轮次上限 / 预算用完时，历史最后一条是 user 的 tool_result。
+        # 这时再发一句话必须并进同一条 user 消息，否则出现连续两个 user，
+        # 下一次请求会被服务端以「角色必须交替」拒绝。
+        c = self._new(_tmpdir())
+        c.set_mode("chat")
+        orig = ctrl_mod.chat_phase
+        ctrl_mod.chat_phase = lambda *a, **k: "chat"
+        try:
+            with c._lock:
+                c._messages = [
+                    {"role": "user", "content": "看看"},
+                    {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": "t1", "name": "list_dir", "input": {}},
+                    ]},
+                    {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "t1", "content": "a.txt"},
+                    ]},
+                ]
+            c.send("继续")
+            _wait_idle(c)
+        finally:
+            ctrl_mod.chat_phase = orig
+        with c._lock:
+            roles = [m["role"] for m in c._messages]
+            last = c._messages[-1]["content"]
+        self.assertEqual(roles, ["user", "assistant", "user"])
+        self.assertTrue(any(b.get("type") == "text" and b.get("text") == "继续" for b in last))
+
     def test_set_mode_blocked_while_plan_open(self):
         c = self._new(_tmpdir())
         plan = Plan(goal="整理照片")
@@ -400,6 +435,18 @@ class TestChatMode(unittest.TestCase):
             c._plan = plan
             c._phase = "executing"
             c._can_resume = True
+        self.assertFalse(c.set_mode("chat"))
+
+    def test_set_mode_blocked_by_incomplete_plan_without_resume(self):
+        # 预算用完时 can_resume 是 False，但计划并没有收口；
+        # 这时候放行会把「还有一半没做」的计划晾在那里。
+        c = self._new(_tmpdir())
+        plan = Plan(goal="整理照片")
+        plan.set_tasks(["列目录", "移动"])
+        with c._lock:
+            c._plan = plan
+            c._phase = "executing"
+            c._can_resume = False
         self.assertFalse(c.set_mode("chat"))
 
     def test_mode_is_restored(self):

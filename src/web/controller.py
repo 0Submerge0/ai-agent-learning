@@ -111,7 +111,20 @@ class Controller:
             if mode == "chat":
                 # 聊天不清历史：连续追问靠的就是这份 messages。
                 # 压平已经在 set_mode("chat") 时做过一次，这里不再动。
-                self._messages.append({"role": "user", "content": text})
+                #
+                # 但历史最后一条可能是 user 的 tool_result（轮次上限、预算用完，
+                # 或进程在工具执行后被杀）。直接再 append 一条 user 会变成
+                # 「连续两个 user」，服务端会以角色不交替拒绝整段历史。
+                # 并进同一条：tool_result 在前、文本在后，是协议允许的顺序。
+                if self._messages and self._messages[-1].get("role") == "user":
+                    prev = self._messages[-1]
+                    content = prev.get("content")
+                    if isinstance(content, list):
+                        content.append({"type": "text", "text": text})
+                    else:
+                        prev["content"] = f"{content or ''}\n\n{text}".strip()
+                else:
+                    self._messages.append({"role": "user", "content": text})
             else:
                 # 任务每条消息都是新目标：旧历史带进来会让模型混淆。
                 self._plan = None
@@ -133,7 +146,9 @@ class Controller:
         with self._lock:
             if self._running:
                 return False
-            if self._can_resume and self._plan is not None:
+            # 只要还有没做完的计划就不让切，哪怕预算用完、can_resume 已经是 False：
+            # 放行会把「还有一半没做」的计划晾在后台，用户切回来时已经没有「继续」了。
+            if self._plan is not None and not self._plan.is_complete:
                 return False
             if mode == self._mode:
                 return True
